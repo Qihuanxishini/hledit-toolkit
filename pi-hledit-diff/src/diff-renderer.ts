@@ -154,16 +154,26 @@ function buildSplitEntries(entries: DiffEntry[], allowPairing: boolean): SplitEn
 }
 
 function emphasizePair(before: DiffLine, after: DiffLine): void {
-	const oldChars = Array.from(segmenter.segment(before.text), ({ segment }) => segment);
-	const newChars = Array.from(segmenter.segment(after.text), ({ segment }) => segment);
-	let prefix = 0;
-	while (prefix < oldChars.length && prefix < newChars.length && oldChars[prefix] === newChars[prefix]) prefix++;
-	let suffix = 0;
-	while (suffix < oldChars.length - prefix && suffix < newChars.length - prefix
-		&& oldChars[oldChars.length - suffix - 1] === newChars[newChars.length - suffix - 1]) suffix++;
-	const start = oldChars.slice(0, prefix).join("").length;
-	before.emphasis = [start, before.text.length - oldChars.slice(oldChars.length - suffix).join("").length];
-	after.emphasis = [start, after.text.length - newChars.slice(newChars.length - suffix).join("").length];
+	const oldSegments = segmenter.segment(before.text);
+	const newSegments = segmenter.segment(after.text);
+	const newIterator = newSegments[Symbol.iterator]();
+	let start = 0;
+	for (const { segment, index } of oldSegments) {
+		if (segment !== newIterator.next().value?.segment) break;
+		start = index + segment.length;
+	}
+	let oldEnd = before.text.length;
+	let newEnd = after.text.length;
+	// [喵喵喵]: 从尾部按原文的字素边界回退，不切片重新分段，也不物化中间的变化内容。
+	while (oldEnd > start && newEnd > start) {
+		const oldLast = oldSegments.containing(oldEnd - 1)!;
+		const newLast = newSegments.containing(newEnd - 1)!;
+		if (oldLast.segment !== newLast.segment) break;
+		oldEnd = oldLast.index;
+		newEnd = newLast.index;
+	}
+	before.emphasis = [start, oldEnd];
+	after.emphasis = [start, newEnd];
 }
 
 function syntaxSpans(text: string, highlighted: string): SyntaxSpan[] {

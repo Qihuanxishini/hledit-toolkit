@@ -25,16 +25,12 @@ export function escapeTerminalControls(text: string): string {
 	return text.replace(/[\x00-\x1f\x7f-\x9f]/g, (character) => `\\x${character.charCodeAt(0).toString(16).padStart(2, "0")}`);
 }
 
-// width 按规范化后的纯文本测量：ANSI 序列本就不占显示宽度，用纯文本测量可以让换行
-// 计算不依赖高亮器的输出形状。高亮失败或超出长度预算时降级为纯文本，不影响布局。
-function highlightText(text: string, language: string | undefined): HighlightedText {
-	const normalized = escapeTerminalControls(text.replace(/\t/g, "    "));
-	const width = visibleWidth(normalized);
-	if (!language || !normalized || normalized.length > MAX_HIGHLIGHT_CODE_UNITS) return { text: normalized, width };
+function highlightText(normalized: string, language: string | undefined): string {
+	if (!language || !normalized || normalized.length > MAX_HIGHLIGHT_CODE_UNITS) return normalized;
 	try {
-		return { text: highlightCode(normalized, language)[0] ?? normalized, width };
+		return highlightCode(normalized, language)[0] ?? normalized;
 	} catch {
-		return { text: normalized, width };
+		return normalized;
 	}
 }
 
@@ -49,7 +45,7 @@ const sentinelOutputs = new Map<string, string>();
 const highlightedTextEntries = new Map<string, HighlightedText>();
 
 function refreshHighlightCache(languageKey: string, language: string | undefined): void {
-	const sentinel = highlightText(SENTINEL_TEXT, language).text;
+	const sentinel = highlightText(SENTINEL_TEXT, language);
 	if (sentinelOutputs.get(languageKey) === sentinel) return;
 	const prefix = `${languageKey}\0`;
 	for (const key of highlightedTextEntries.keys()) {
@@ -77,7 +73,13 @@ export function createHighlightedTextCache(path: string | undefined): Highlighte
 				highlightedTextEntries.set(key, cached);
 				return cached;
 			}
-			const highlighted = highlightText(line.content, language);
+			const normalized = escapeTerminalControls(line.content.replace(/\t/g, "    "));
+			let width: number | undefined;
+			const highlighted: HighlightedText = {
+				text: highlightText(normalized, language),
+				// [喵喵喵]: diff 只取 text；读取布局首次访问 width 时才测量规范化纯文本，结果随缓存复用。
+				get width() { return width ??= visibleWidth(normalized); },
+			};
 			if (highlightedTextEntries.size >= MAX_CACHE_ENTRIES) {
 				const oldest = highlightedTextEntries.keys().next().value;
 				if (oldest !== undefined) highlightedTextEntries.delete(oldest);

@@ -12,7 +12,6 @@ import {
 } from "./diff-renderer.ts";
 import { fileChangeLineRanges } from "./file-changes.ts";
 import { normalizeToolPath } from "./read-args.ts";
-import { formatReadContinuation } from "./read-result.ts";
 import { parseUpdatedAnchorSpans, type BatchAnchorContext } from "./post-edit-context.ts";
 import { createHighlightedTextCache, escapeTerminalControls } from "./syntax-highlight.ts";
 import type { HleditErrorMetadata, HleditReadLine, HleditToolKind, TextResult } from "./result.ts";
@@ -196,7 +195,6 @@ export function renderReadCall(args: unknown, theme: RenderTheme, context: ToolR
 			path: pathFromContext({ args }),
 			range: pattern === undefined ? readRequestRange(args) : undefined,
 			pattern,
-			notice: context.isPartial ? pattern === undefined ? "读取中…" : "搜索中…" : undefined,
 		}, theme, context);
 	});
 }
@@ -216,7 +214,9 @@ function renderCompactReadResult(
 		const conflict = result.details.disposition === "succeeded";
 		const heading = renderReadHeading({
 			path, pattern,
-			notice: `${conflict ? "状态不一致" : "读取失败"}：${failureSummary(result)}`,
+			notice: conflict
+				? `状态不一致：${failureSummary(result)}`
+				: `× ${readFailureSummary(result)}`,
 			noticeColor: conflict ? "warning" : "error",
 		}, theme, headingContext);
 		return component((width) => width === 0 ? [] : [
@@ -232,12 +232,8 @@ function renderCompactReadResult(
 		? windowsRead.windows.flatMap((window) => window.lines.length ? [formatLineRange(window.lines[0]!.line, window.lines.at(-1)!.line)] : []).join(",")
 		: formatLineRange(read!.actual.firstLine, read!.actual.lastLine);
 	const totalLines = windowsRead?.totalLines ?? read!.actual.totalLines;
-	const continuation = read ? formatReadContinuation(read) : undefined;
 	const textTruncated = read?.textTruncated ?? lines.some((line) => line.textTruncated);
-	const notice = [
-		continuation !== undefined ? `未读完，续读 ${read!.nextOffset}` : "",
-		textTruncated ? "内容截断" : "",
-	].filter(Boolean).join(" · ");
+	const notice = textTruncated ? "内容截断" : undefined;
 	const summary = pattern === undefined ? totalLines === 0 ? "空文件" : `${lines.length} 行`
 		: read?.totalMatches === 0 ? "无匹配"
 		: `全文匹配 ${read!.totalMatches} 行${lines.length === 0 ? " · 本页 0" : ""}`;
@@ -257,7 +253,6 @@ function renderCompactReadResult(
 		...heading.render(width),
 		...(searchDetails ? wrapTextWithAnsi(theme.fg("muted", searchDetails), width) : []),
 		...source.render(width),
-		...(continuation !== undefined ? wrapTextWithAnsi(theme.fg("warning", `继续读取请使用 ${continuation}`), width) : []),
 		...(textTruncated ? wrapTextWithAnsi(theme.fg("warning", "源文件行内容已截断；调整读取范围无法恢复该行被省略的文本"), width) : []),
 	], () => {
 		heading.invalidate();
@@ -328,6 +323,16 @@ function createAnchoredRowsComponent(
 function failureReason(error: HleditErrorMetadata | undefined): string | undefined {
 	// [喵喵喵]: I/O 的通用说明不足以区分缺失文件、权限拒绝等原因；仅显示层优先采用原始诊断。
 	return (error?.code === "io" ? error.rawMessage?.trim() : undefined) || error?.message?.trim() || undefined;
+}
+
+function readFailureSummary(result: RenderResult): string {
+	const { error, recoveryReadError } = result.details;
+	const readError = error?.code === "proof_recovery_read_failed" ? recoveryReadError?.error : error;
+	if (readError?.code === "io" && /^ENOENT\b/u.test(readError.rawMessage?.trim() ?? "")) {
+		const reason = "目标不存在（ENOENT）";
+		return error?.code === "proof_recovery_read_failed" ? `补读失败：${reason}` : reason;
+	}
+	return failureSummary(result);
 }
 
 function failureSummary(result: RenderResult): string {

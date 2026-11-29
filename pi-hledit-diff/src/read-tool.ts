@@ -43,10 +43,15 @@ export function createAnchoredReadTool(cwd: string, evidence: ReadEvidenceStore,
 			const emptyFile = !context.isError && first?.type === "text" && first.text.trim() === `[Read-only: ${EMPTY_FILE_NOTE}; no edit proof.]`;
 			// [喵喵喵]: 外层 lastComponent 是组合容器，不能传给原生 Text 渲染器复用。
 			const nativeContext = { ...context, lastComponent: undefined };
-			output.addChild(emptyFile
-				? renderReadHeading(normalizeToolPath(context.args.path), undefined, ["空文件"], [], theme, context)
-				: native.renderCall!(context.args, theme, nativeContext));
-			output.addChild(native.renderResult!(result as Awaited<ReturnType<typeof native.execute>>, options, theme, nativeContext));
+			const nativeResult = result as Awaited<ReturnType<typeof native.execute>>;
+			const hasImage = result.content.some((block) => block.type === "image") || nativeResult.details?.imageUnsupportedByModel;
+			const truncation = nativeResult.details?.truncation;
+			output.addChild(hasImage ? native.renderCall!(context.args, theme, nativeContext) : renderReadHeading({
+				path: normalizeToolPath(context.args.path),
+				summary: emptyFile ? "空文件" : "只读文本",
+				notice: truncation?.truncated ? "未读完；展开查看续读位置" : undefined,
+			}, theme, { ...context, expanded: options.expanded }));
+			if (!emptyFile) output.addChild(native.renderResult!(nativeResult, options, theme, nativeContext));
 			return output;
 		},
 		async execute(id, input, signal, onUpdate, ctx): Promise<AgentToolResult<ReadDetails>> {

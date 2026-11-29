@@ -275,7 +275,7 @@ wrapper 输出上限为 1 MiB，保护异常或不兼容 CLI 输出；单窗口 
 | `src/read-args.ts` | 工具路径归一化、读取/搜索参数、补读窗口及 read 提示的统一参数格式。 |
 | `src/change-preview.ts` | 提交绑定 preview、UTF-8 cap、结构重验和 diff 文本桥。 |
 | `src/post-edit-context.ts` | `updatedAnchorSpans` 验证与模型正文格式化。 |
-| `src/render.ts` / `src/diff-renderer.ts` | 结构化锚点与单栏 diff TUI；`read` / `read_windows` 标题统一为 `read`，折叠仅单行摘要；搜索折叠保留最多 12 个源码屏幕行，按实际换行溢出显示展开提示。展开保留本次返回页面的源码，模型正文与 proof 不受展示裁剪影响。 |
+| `src/render.ts` / `src/diff-renderer.ts` | 结构化锚点与 diff TUI；`read` / `read_windows` 标题统一为 `read`，读取与搜索折叠均仅保留单行摘要，沿用宿主原生背景块及上下各一行留白。`▸ / ▾` 标识折叠状态，尊重宿主单条与全局展开操作；展开显示本页源码，行号与 hash 统一使用强调色，搜索参数放入展开详情。关键告警不随折叠隐藏，模型正文与 proof 不受展示裁剪影响。 |
 | `src/syntax-highlight.ts` | 两套 TUI 共用的语言解析与按行高亮缓存。 |
 | `src/compaction-files.ts` | 当前及历史锚点工具结构化结果的 compaction fileOps。 |
 

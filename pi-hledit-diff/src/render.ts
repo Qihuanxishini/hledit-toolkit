@@ -1,5 +1,5 @@
-import { keyHint, type AgentToolResult, type ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
-import { getCapabilities, hyperlink, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type AgentToolResult, type ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
+import { getCapabilities, hyperlink, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -27,7 +27,7 @@ type ToolRenderContextLike = {
 	cwd?: string;
 	lastComponent?: unknown;
 	isPartial?: boolean;
-	keyText?: (keybinding: Parameters<typeof keyHint>[0]) => string;
+	expanded?: boolean;
 };
 
 const renderComponentKeys = new WeakMap<object, readonly unknown[]>();
@@ -52,15 +52,6 @@ type AnchoredSourceLine = {
 	anchor: string;
 	content: string;
 };
-
-const COLLAPSED_SEARCH_ROWS = 12;
-function expandHint(): string {
-	try {
-		return keyHint("app.tools.expand", "展开详情");
-	} catch {
-		return "按 Ctrl+O 展开";
-	}
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -157,44 +148,56 @@ function fitReadPath(path: string, width: number): string {
 	return truncateToWidth(parts.at(-1) || path, width, "…");
 }
 
-export function renderReadHeading(
-	path: string | undefined,
-	range: string | undefined,
-	metadata: string[],
-	warnings: string[],
-	theme: RenderTheme,
-	context: ToolRenderContextLike,
-): RenderComponent {
+type ReadHeading = {
+	path?: string;
+	range?: string;
+	pattern?: string;
+	summary?: string;
+	notice?: string;
+	noticeColor?: "warning" | "error";
+};
+
+export function renderReadHeading(heading: ReadHeading, theme: RenderTheme, context: ToolRenderContextLike): RenderComponent {
+	const { path, range, pattern, summary, notice } = heading;
 	const display = path ? displayReadPath(path, context.cwd) : "…";
 	const filenameWidth = visibleWidth(display.split("/").at(-1) || display);
+	const patternLabel = pattern === undefined ? "" : ` · ${escapeTerminalControls(JSON.stringify(pattern))}`;
 	return component((width) => {
 		if (width === 0) return [];
-		const title = `${theme.fg("toolTitle", theme.bold("read"))} `;
+		const summaryLabel = summary ? ` · ${summary}` : "";
+		const titleText = pattern === undefined ? "read" : width < 17 + filenameWidth + visibleWidth(summaryLabel) ? "search" : "search anchors";
+		const title = `${theme.fg("dim", context.expanded ? "▾" : "▸")} ${theme.fg("toolTitle", theme.bold(titleText))} `;
 		const titleWidth = visibleWidth(title);
-		const pathMinimum = Math.min(filenameWidth, Math.max(1, width - titleWidth));
-		const rangeText = range ? truncateToWidth(`:${range}`, Math.max(0, width - titleWidth - pathMinimum), "…") : "";
-		const minimum = titleWidth + pathMinimum + visibleWidth(rangeText);
-		const warningText = warnings.join(" · ");
-		const inlineWarning = warningText && minimum + visibleWidth(` · ${warningText}`) <= width ? ` · ${warningText}` : "";
-		const optional = [...metadata];
-		while (optional.length && minimum + visibleWidth(inlineWarning + ` · ${optional.join(" · ")}`) > width) optional.pop();
-		const suffix = optional.length ? ` · ${optional.join(" · ")}` : "";
-		const pathWidth = Math.max(0, width - titleWidth - visibleWidth(rangeText + inlineWarning + suffix));
+		const summaryWidth = Math.max(0, width - titleWidth - 1);
+		const suffix = truncateToWidth(summaryLabel, summaryWidth, "…");
+		const noticeLabel = notice ? ` · ${notice}` : "";
+		const inlineNotice = titleWidth + 1 + visibleWidth(suffix + noticeLabel) <= width ? noticeLabel : "";
+		const targetWidth = Math.max(0, width - titleWidth - visibleWidth(suffix + inlineNotice));
+		const detailWidth = Math.max(0, targetWidth - filenameWidth);
+		const rangeText = range ? truncateToWidth(`:${range}`, detailWidth, "…") : "";
+		const patternText = truncateToWidth(patternLabel, Math.max(0, detailWidth - visibleWidth(rangeText)), "…");
+		const pathWidth = Math.max(0, targetWidth - visibleWidth(rangeText + patternText));
 		const pathText = theme.fg("accent", fitReadPath(display, pathWidth));
 		const target = path ? linkedToolPath(pathText, path, context) : pathText;
-		const line = title + target + theme.fg("muted", rangeText + suffix) + theme.fg("warning", inlineWarning);
+		const noticeColor = heading.noticeColor ?? "warning";
 		return [
-			truncateToWidth(line, width, "…"),
-			...(!inlineWarning && warningText ? wrapTextWithAnsi(theme.fg("warning", warningText), width) : []),
+			truncateToWidth(title + target + theme.fg("muted", rangeText + patternText + suffix) + theme.fg(noticeColor, inlineNotice), width, "…"),
+			...(!inlineNotice && notice ? [truncateToWidth(theme.fg(noticeColor, notice), width, "…")] : []),
 		];
 	});
 }
 
 export function renderReadCall(args: unknown, theme: RenderTheme, context: ToolRenderContextLike = {}): RenderComponent {
-	return reuseComponent(context.lastComponent, ["read-call", args, theme, context.cwd, context.isPartial], () => {
+	return reuseComponent(context.lastComponent, ["read-call", args, theme, context.cwd, context.isPartial, context.expanded], () => {
 		// [喵喵喵]: 完成后的标题由结果槽合并输出；返回空组件不占行，也不触发宿主 fallback。
 		if (context.isPartial === false) return component(() => []);
-		return renderReadHeading(pathFromContext({ args }), readRequestRange(args), [], context.isPartial ? ["读取中…"] : [], theme, context);
+		const pattern = isRecord(args) && typeof args.pattern === "string" ? args.pattern : undefined;
+		return renderReadHeading({
+			path: pathFromContext({ args }),
+			range: pattern === undefined ? readRequestRange(args) : undefined,
+			pattern,
+			notice: context.isPartial ? pattern === undefined ? "读取中…" : "搜索中…" : undefined,
+		}, theme, context);
 	});
 }
 
@@ -204,19 +207,25 @@ function renderCompactReadResult(
 	theme: RenderTheme,
 	context: ToolRenderContextLike,
 ): RenderComponent {
-	if (options.isPartial) return component(() => []);
 	const { read, windowsRead } = result.details;
+	const args = isRecord(context.args) ? context.args : {};
 	const path = pathFromContext(context) ?? result.details.path ?? read?.path ?? windowsRead?.path;
+	const pattern = read?.requested.pattern ?? (typeof args.pattern === "string" ? args.pattern : undefined);
+	const headingContext = { ...context, expanded: options.expanded };
 	if (result.details.disposition !== "succeeded" || context.isError) {
-		const heading = renderReadHeading(path, readRequestRange(context.args), [], [], theme, context);
-		const failure = renderFailure("read", result, options.expanded, theme, true);
-		return component((width) => [...heading.render(width), ...failure.render(width)], () => {
-			heading.invalidate();
-			failure.invalidate();
-		});
+		const conflict = result.details.disposition === "succeeded";
+		const heading = renderReadHeading({
+			path, pattern,
+			notice: `${conflict ? "状态不一致" : "读取失败"}：${failureSummary(result)}`,
+			noticeColor: conflict ? "warning" : "error",
+		}, theme, headingContext);
+		return component((width) => width === 0 ? [] : [
+			...heading.render(width),
+			...(options.expanded ? getText(result).split(/\r?\n/).filter(Boolean).flatMap((line) => wrapTextWithAnsi(theme.fg("muted", escapeTerminalControls(line)), width)) : []),
+		], () => heading.invalidate());
 	}
 	if (!read && !windowsRead) {
-		return renderReadHeading(path, undefined, [], ["缺少结构化读取结果；请重新读取目标文件"], theme, context);
+		return renderReadHeading({ path, pattern, notice: "缺少结构化读取结果；请重新读取目标文件" }, theme, headingContext);
 	}
 	const lines = windowsRead ? windowsRead.windows.flatMap((window) => window.lines) : read!.lines;
 	const range = windowsRead
@@ -225,21 +234,28 @@ function renderCompactReadResult(
 	const totalLines = windowsRead?.totalLines ?? read!.actual.totalLines;
 	const continuation = read ? formatReadContinuation(read) : undefined;
 	const textTruncated = read?.textTruncated ?? lines.some((line) => line.textTruncated);
-	const warnings = [
-		continuation !== undefined ? `未读完 · 续读 ${read!.nextOffset}` : "",
+	const notice = [
+		continuation !== undefined ? `未读完，续读 ${read!.nextOffset}` : "",
 		textTruncated ? "内容截断" : "",
-	].filter(Boolean);
-	const hint = `${context.keyText?.("app.tools.expand") ?? ""} 展开`.trim();
-	const heading = renderReadHeading(path, range, [
-		totalLines === 0 ? "空文件" : options.expanded && lines.length < totalLines ? `${lines.length} / ${totalLines} 行` : `${lines.length} 行`,
-		!options.expanded && lines.length ? hint : "",
-	].filter(Boolean), warnings, theme, context);
+	].filter(Boolean).join(" · ");
+	const summary = pattern === undefined ? totalLines === 0 ? "空文件" : `${lines.length} 行`
+		: read?.totalMatches === 0 ? "无匹配"
+		: `全文匹配 ${read!.totalMatches} 行${lines.length === 0 ? " · 本页 0" : ""}`;
+	const heading = renderReadHeading({ path, range: pattern === undefined ? range : undefined, pattern, summary, notice }, theme, headingContext);
 	if (!options.expanded) return heading;
 
-	const source = createAnchoredRowsComponent(lines, path, theme, true);
+	const searchDetails = pattern === undefined ? undefined : [
+		`${lines.length} 行（含上下文） / 共 ${totalLines} 行`,
+		read!.requested.literal ? "字面匹配" : "正则匹配",
+		read!.requested.ignoreCase ? "忽略大小写" : "区分大小写",
+		`上下文 ±${read!.requested.context ?? 0} 行`,
+		`从第 ${read!.requested.offset} 行开始`,
+		`最多 ${read!.requested.limit} 行`,
+	].join(" · ");
+	const source = createAnchoredRowsComponent(lines, path, theme);
 	return component((width) => width === 0 ? [] : [
 		...heading.render(width),
-		...(lines.length ? [theme.fg("dim", "─".repeat(width))] : []),
+		...(searchDetails ? wrapTextWithAnsi(theme.fg("muted", searchDetails), width) : []),
 		...source.render(width),
 		...(continuation !== undefined ? wrapTextWithAnsi(theme.fg("warning", `继续读取请使用 ${continuation}`), width) : []),
 		...(textTruncated ? wrapTextWithAnsi(theme.fg("warning", "源文件行内容已截断；调整读取范围无法恢复该行被省略的文本"), width) : []),
@@ -253,7 +269,6 @@ function createAnchoredSourceRowsComponent(
 	lines: AnchoredSourceLine[],
 	path: string | undefined,
 	theme: RenderTheme,
-	maxRows = Number.POSITIVE_INFINITY,
 	expandedRead = false,
 ): RenderComponent {
 	const anchorWidth = lines.reduce((width, line) => Math.max(width, line.anchor.length), 0);
@@ -277,21 +292,14 @@ function createAnchoredSourceRowsComponent(
 				const gap = formatLineRange(Number(previous.number) + 1, Number(column.number) - 1);
 				rendered.push(truncateToWidth(theme.fg("dim", `  ⋯ 第 ${gap} 行未显示`), width, "…"));
 			}
-			const remainingRows = maxRows - rendered.length;
-			if (remainingRows <= 0) break;
 			const highlighted = highlighter.highlight(line);
-			// [喵喵喵]: 按屏幕行预算裁剪显示副本，再换行；隐藏尾部不参与布局，原始源码与 proof 保持完整。
-			const visibleBudget = contentWidth * remainingRows;
-			const displayText = highlighted.width > visibleBudget
-				? `${sliceByColumn(highlighted.text, 0, visibleBudget, true)}\x1b[0m`
-				: highlighted.text;
 			const sourceRows = highlighted.width <= contentWidth
-				? [displayText]
-				: wrapTextWithAnsi(displayText, contentWidth);
+				? [highlighted.text]
+				: wrapTextWithAnsi(highlighted.text, contentWidth);
 			const wrapped = sourceRows.length > 0 ? sourceRows : [""];
-			for (const [index, source] of wrapped.slice(0, remainingRows).entries()) {
+			for (const [index, source] of wrapped.entries()) {
 				const anchor = index > 0 ? " ".repeat(anchorWidth)
-					: column ? `${theme.fg("muted", column.number.padStart(numberWidth, " "))} ${theme.fg("dim", column.hash)}`
+					: column ? theme.fg("accent", `${column.number.padStart(numberWidth, " ")} ${column.hash}`)
 					: theme.fg("accent", line.anchor.padStart(anchorWidth, " "));
 				const prefix = `${anchor}${theme.fg("dim", " │ ")}`;
 				const renderedLine = `${prefix}${source}`;
@@ -308,15 +316,12 @@ function createAnchoredRowsComponent(
 	lines: HleditReadLine[],
 	path: string | undefined,
 	theme: RenderTheme,
-	expanded = false,
-	maxRows?: number,
 ): RenderComponent {
 	return createAnchoredSourceRowsComponent(
 		lines.map((line) => ({ anchor: line.anchor, content: line.text })),
 		path,
 		theme,
-		maxRows,
-		expanded,
+		true,
 	);
 }
 
@@ -325,25 +330,30 @@ function failureReason(error: HleditErrorMetadata | undefined): string | undefin
 	return (error?.code === "io" ? error.rawMessage?.trim() : undefined) || error?.message?.trim() || undefined;
 }
 
-function renderFailure(kind: "read" | "apply", result: RenderResult, expanded: boolean, theme: RenderTheme, wrapSummary = false): RenderComponent {
+function failureSummary(result: RenderResult): string {
 	const rawLines = getText(result).split(/\r?\n/).filter(Boolean);
 	const first = rawLines[0] ?? "Tool execution failed.";
-	const { disposition, error, recoveredReads, recoveryReadError, proofId } = result.details;
+	const { error, recoveryReadError } = result.details;
 	// [喵喵喵]: 补读失败的直接原因在内层；通用 proof 说明保留在展开正文，不遮住读取故障。
 	const recoveryReason = error?.code === "proof_recovery_read_failed" ? failureReason(recoveryReadError?.error) : undefined;
 	const structuredMessage = recoveryReason ? `补读失败：${recoveryReason}` : failureReason(error);
 	const reasonLine = rawLines.find((line) => line.startsWith("Reason:") || line.startsWith("Message:"));
 	const fallbackReason = reasonLine?.replace(/^(?:Reason|Message):\s*/, "") ?? rawLines[1];
-	const summary = escapeTerminalControls(structuredMessage ?? (fallbackReason ? `${first} ${fallbackReason}` : first));
-	const reviewReady = kind === "apply" && disposition === "rejected" && proofId && (
+	return escapeTerminalControls(structuredMessage ?? (fallbackReason ? `${first} ${fallbackReason}` : first));
+}
+
+function renderApplyFailure(result: RenderResult, expanded: boolean, theme: RenderTheme): RenderComponent {
+	const rawLines = getText(result).split(/\r?\n/).filter(Boolean);
+	const { disposition, error, recoveredReads, proofId } = result.details;
+	const summary = failureSummary(result);
+	const reviewReady = disposition === "rejected" && proofId && (
 		(error?.code === "insufficient_read_proof" && recoveredReads?.length) ||
 		(error?.code === "stale" && error.currentAnchors && !error.currentAnchors.truncated && error.currentAnchors.lines.every((line) => !line.textTruncated))
 	);
 	// [喵喵喵]: 只有编辑工具能声明写入状态；成功回包与宿主错误标记冲突时，不推断“未写入”。
 	const statusConflict = disposition === "succeeded";
-	const writeOutcomeUnknown = kind === "apply" && disposition === "outcome_unknown";
+	const writeOutcomeUnknown = disposition === "outcome_unknown";
 	const label = statusConflict ? "! 状态不一致"
-		: kind === "read" ? "× 读取失败"
 		: writeOutcomeUnknown ? "! 结果未知"
 		: reviewReady ? "↳ 待复核（未写入）"
 		: disposition === "unavailable" ? "× 未执行" : "× 未写入";
@@ -352,7 +362,7 @@ function renderFailure(kind: "read" | "apply", result: RenderResult, expanded: b
 		if (width <= 0) return [];
 		if (!expanded) {
 			const text = theme.fg(color, `${label} · ${summary}`);
-			return wrapSummary ? wrapTextWithAnsi(text, width) : [truncateToWidth(text, width, "…")];
+			return [truncateToWidth(text, width, "…")];
 		}
 		return rawLines.flatMap((line, index) => wrapTextWithAnsi(
 			theme.fg(index === 0 ? color : "muted", `${index === 0 ? label + " ·" : " "} ${escapeTerminalControls(line)}`), width,
@@ -366,36 +376,16 @@ export function renderHleditCall(
 	theme: RenderTheme,
 	context: ToolRenderContextLike = {},
 ): RenderComponent {
-	if (kind === "read_anchors") return renderReadCall(args, theme, context);
+	if (kind !== "apply_file_changes") return renderReadCall(args, theme, context);
 	return reuseComponent(context.lastComponent, ["call", kind, args, theme, context.cwd, Boolean(context.isError)], () => {
 		const input = isRecord(args) ? args : {};
-	const path = typeof input.path === "string" ? normalizeToolPath(input.path) : undefined;
-	const offset = typeof input.offset === "number" && input.offset > 0 ? input.offset : undefined;
-	const limit = typeof input.limit === "number" && input.limit > 0 ? input.limit : undefined;
-	const pattern = kind === "search_anchors" && typeof input.pattern === "string" ? input.pattern : undefined;
-	const patternLiteral = kind === "search_anchors" && input.literal === true;
-	const patternIgnoreCase = kind === "search_anchors" && input.ignore_case === true;
-	// [喵喵喵]: 调用摘要只读当前公开 anchors；不把旧参数形状作为可继续使用的接口展示。
-	const changes = kind === "apply_file_changes" && Array.isArray(input.changes) ? input.changes : undefined;
-	const range = kind === "apply_file_changes" ? fileChangeLineRanges(changes) : undefined;
-	const operationCount = changes?.length;
-	const searchContext = kind === "search_anchors" && typeof input.context === "number" && Number.isInteger(input.context) && input.context > 0 ? input.context : undefined;
-	const titleText = kind === "search_anchors" ? "search anchors" : "apply changes";
-	const escapedPath = path ? escapeTerminalControls(path) : undefined;
-	const suffixText = operationCount !== undefined
-		? `（${operationCount} 项操作）`
-		: pattern !== undefined
-			? (() => {
-				const options = [
-					patternLiteral ? "字面匹配" : "正则匹配",
-					patternIgnoreCase ? "忽略大小写" : "",
-					searchContext === undefined ? "" : `上下文 ±${searchContext} 行`,
-					offset === undefined || offset === 1 ? "" : `从第 ${offset} 行开始`,
-					limit === undefined ? "" : `最多 ${limit} 行`,
-				].filter(Boolean);
-				return ` ${patternLiteral ? "包含" : "匹配"} ${escapeTerminalControls(JSON.stringify(pattern))}${options.length === 0 ? "" : `（${options.join("；")}）`}`;
-			})()
-			: undefined;
+		const path = typeof input.path === "string" ? normalizeToolPath(input.path) : undefined;
+		const changes = Array.isArray(input.changes) ? input.changes : undefined;
+		const range = fileChangeLineRanges(changes);
+		const operationCount = changes?.length;
+		const titleText = "apply changes";
+		const escapedPath = path ? escapeTerminalControls(path) : undefined;
+		const suffixText = operationCount === undefined ? undefined : `（${operationCount} 项操作）`;
 		return component((width) => {
 			const title = theme.fg("toolTitle", theme.bold(titleText));
 			const styledPath = path && escapedPath ? linkedToolPath(theme.fg("accent", escapedPath), path, context) : undefined;
@@ -414,78 +404,8 @@ export function renderReadAnchorsResult(
 ): RenderComponent {
 	return reuseComponent(
 		context.lastComponent,
-		["read", result.content, result.details, options.expanded, Boolean(options.isPartial), Boolean(context.isError), pathFromContext(context), readRequestRange(context.args), isRecord(context.args) && typeof context.args.pattern === "string", context.cwd, context.keyText, theme],
-		() => {
-			const search = result.details.read?.requested.pattern !== undefined || (isRecord(context.args) && typeof context.args.pattern === "string");
-			if (!search) return renderCompactReadResult(result, options, theme, context);
-			if (options.isPartial) {
-		return component((width) => [truncateToWidth(theme.fg("warning", "正在读取锚点…"), width, "")]);
-	}
-	if (result.details.disposition !== "succeeded" || context.isError) {
-		return renderFailure("read", result, options.expanded, theme);
-	}
-
-	const read = result.details.read;
-	if (!read) {
-		return component((width) => [truncateToWidth(theme.fg("warning", "缺少结构化读取结果；请重新读取目标文件"), width, "")]);
-	}
-	const continuation = formatReadContinuation(read);
-	const preview = !options.expanded;
-	const headerText = () => {
-		const { firstLine, lastLine, totalLines } = read.actual;
-		if (!preview) {
-			return theme.fg("muted", [
-				`${read.lines.length} / ${totalLines} 行`,
-				read.totalMatches === undefined ? "" : `${read.totalMatches} 处匹配`,
-			].filter(Boolean).join(" · "));
-		}
-		const range = formatLineRange(firstLine, lastLine);
-		const actualRange = range ? `第 ${range} 行 / 共 ${totalLines} 行` : `0 行 / 共 ${totalLines} 行`;
-		return [
-			theme.fg("toolOutput", read.lines.length === 0
-				? "↳ 未找到锚点"
-				: `↳ ${theme.bold(String(read.lines.length))} 行锚点`),
-			theme.fg("muted", `• ${actualRange}`),
-			continuation !== undefined ? theme.fg("warning", `• 下一页从第 ${read.nextOffset} 行开始`) : "",
-			read.textTruncated ? theme.fg("warning", "• 行内容已截断") : "",
-			read.eof ? theme.fg("muted", "• 已到文件末尾") : "",
-		].filter(Boolean).join(" ");
-	};
-	if (read.lines.length === 0) {
-		return component((width) => width <= 0 ? [] : [truncateToWidth(headerText(), width, "")]);
-	}
-	const visibleLines = preview ? read.lines.slice(0, COLLAPSED_SEARCH_ROWS) : read.lines;
-	// [喵喵喵]: 多渲染一个屏幕行检测换行溢出，不能用源码行数判断长行是否隐藏。
-	const sourceRowsComponent = createAnchoredRowsComponent(
-		visibleLines, pathFromContext(context), theme, options.expanded, preview ? COLLAPSED_SEARCH_ROWS + 1 : undefined,
-	);
-	return component((width) => {
-		if (width === 0) return [];
-		const header = headerText();
-		if (width < 18) return [truncateToWidth(header, width, "")];
-
-		const rows = sourceRowsComponent.render(width);
-		const wrappedRowsHidden = preview && rows.length > COLLAPSED_SEARCH_ROWS;
-
-		const output = [
-			truncateToWidth(header, width, ""),
-			theme.fg("dim", "─".repeat(width)),
-			...(wrappedRowsHidden ? rows.slice(0, COLLAPSED_SEARCH_ROWS) : rows),
-		];
-		if (preview) {
-			const hint = wrappedRowsHidden ? "预览已折叠"
-				: read.lines.length > visibleLines.length ? `还有 ${read.lines.length - visibleLines.length} 行锚点` : undefined;
-			if (hint) output.push("", truncateToWidth(theme.fg("muted", `… ${hint} • ${expandHint()}`), width, ""));
-		}
-		if (continuation !== undefined) {
-			output.push(truncateToWidth(theme.fg("warning", `继续读取请使用 ${continuation}`), width, ""));
-		}
-		if (read.textTruncated) {
-			output.push(truncateToWidth(theme.fg("warning", "源文件行内容已截断；调整读取范围无法恢复该行被省略的文本"), width, ""));
-		}
-		return output;
-			}, () => sourceRowsComponent.invalidate());
-		},
+		["read", result.content, result.details, options.expanded, Boolean(options.isPartial), Boolean(context.isError), pathFromContext(context), readRequestRange(context.args), isRecord(context.args) ? context.args.pattern : undefined, context.cwd, theme],
+		() => options.isPartial ? component(() => []) : renderCompactReadResult(result, options, theme, context),
 	);
 }
 
@@ -542,7 +462,7 @@ export function renderFileChangesResult(
 		return component((width) => [truncateToWidth(theme.fg("warning", "正在应用锚点修改…"), width, "")]);
 	}
 	if (result.details.disposition !== "succeeded" || context.isError) {
-		return renderFailure("apply", result, options.expanded, theme);
+		return renderApplyFailure(result, options.expanded, theme);
 	}
 
 	const path = pathFromContext(context);

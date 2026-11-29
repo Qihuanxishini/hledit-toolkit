@@ -114,25 +114,25 @@ test("diff invalidation refreshes native theme colors", () => {
 	const addedBg = backgroundAnsi(mixColors(activeTheme.colors.toolSuccessBg, activeTheme.colors.toolDiffAdded, 0.07, "srgb"), "256color");
 	assert.ok(refreshed.some((line) => line.includes(addedBg) && line.includes("BETA")));
 });
-test("renderHleditCall includes search range and pattern", () => {
+test("renderHleditCall keeps search parameters out of the compact heading", () => {
 	assert.deepEqual(render(renderHleditCall("search_anchors", { path: "src/a.ts", offset: 3, limit: 5, pattern: "token", context: 2 }, theme)), [
-		'search anchors src/a.ts 匹配 "token"（正则匹配；上下文 ±2 行；从第 3 行开始；最多 5 行）',
+		'▸ search anchors src/a.ts · "token"',
 	]);
 });
 
 
-test("renderHleditCall labels literal and case-insensitive search", () => {
+test("renderHleditCall keeps literal and case flags out of the compact heading", () => {
 	assert.deepEqual(render(renderHleditCall("search_anchors", { path: "src/a.ts", pattern: "Token", literal: true, ignore_case: true }, theme)), [
-		'search anchors src/a.ts 包含 "Token"（字面匹配；忽略大小写）',
+		'▸ search anchors src/a.ts · "Token"',
 	]);
 });
 
 test("renderHleditCall shows only explicit read windows without guessing a default range", () => {
 	assert.deepEqual(render(renderHleditCall("read_anchors", { path: "src/a.ts" }, theme)), [
-		"read src/a.ts",
+		"▸ read src/a.ts",
 	]);
 	assert.deepEqual(render(renderHleditCall("read_anchors", { path: "src/a.ts", windows: [{ offset: 41, limit: 160 }] }, theme)), [
-		"read src/a.ts:41-200",
+		"▸ read src/a.ts:41-200",
 	]);
 });
 
@@ -193,17 +193,17 @@ test("renderReadAnchorsResult folds to a single summary line when collapsed and 
     };
     const collapsed = render(renderReadAnchorsResult(result, options(), theme, { args: { path: "notes.txt" } }), 120);
     assert.equal(collapsed.length, 1);
-    assert.match(collapsed[0]!, /^read notes\.txt:1-14 · 14 行 · .*展开/);
+    assert.equal(collapsed[0], "▸ read notes.txt:1-14 · 14 行");
     assert.ok(collapsed.every((line) => visibleWidth(line) <= 120));
 
     const expanded = render(renderReadAnchorsResult(result, options(true), theme, { args: { path: "notes.txt" } }), 80);
-    assert.equal(expanded[0], "read notes.txt:1-14 · 14 行");
-    assert.equal(expanded[2], " 1 AAB │ line 1");
+    assert.equal(expanded[0], "▾ read notes.txt:1-14 · 14 行");
+    assert.equal(expanded[1], " 1 AAB │ line 1");
     assert.ok(expanded.some((line) => line.includes("14 AAB │ line 14")));
     assert.ok(expanded.every((line) => visibleWidth(line) <= 80));
 });
 
-test("renderReadAnchorsResult keeps the 12-row preview for search results", () => {
+test("renderReadAnchorsResult folds search to one line and expands the source", () => {
 	const lines = Array.from({ length: 14 }, (_, index) => ({
 		line: 3 + index * 2,
 		anchor: `${3 + index * 2}#AAB`,
@@ -215,7 +215,7 @@ test("renderReadAnchorsResult keeps the 12-row preview for search results", () =
 		details: {
 			disposition: "succeeded",
 			read: {
-				path: "notes.txt",
+				path: "tool-result.integration.test.ts",
 				revision: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
 				requested: { offset: 1, limit: 20, pattern: "match" },
 				actual: { firstLine: 3, lastLine: 29, lineCount: 14, totalLines: 30 },
@@ -227,24 +227,43 @@ test("renderReadAnchorsResult keeps the 12-row preview for search results", () =
 			},
 		},
 	};
-	const context = { args: { path: "notes.txt", pattern: "match" } };
+	const context = { args: { path: "tool-result.integration.test.ts", pattern: "match" } };
 	const collapsed = renderReadAnchorsResult(result, options(), theme, context);
 	const wide = render(collapsed, 120);
-	assert.equal(wide[0], "↳ 14 行锚点 • 第 3-29 行 / 共 30 行");
-	const wideRows = wide.filter((line) => line.includes(" │ "));
-	assert.equal(wideRows.length, 12);
-	assert.match(wideRows[0]!, /^ 3#AAB │ match 1 /);
-	assert.match(wideRows[11]!, /^25#AAB │ match 12 /);
-	assert.match(wide.at(-1)!, /还有 2 行锚点.*展开/);
+	assert.deepEqual(wide, ['▸ search anchors tool-result.integration.test.ts · "match" · 全文匹配 14 行']);
 
 	const narrow = render(collapsed, 40);
-	assert.equal(narrow.filter((line) => line.includes(" │ ")).length, 12);
-	assert.match(narrow.at(-1)!, /预览已折叠.*展开/);
+	assert.equal(narrow.length, 1);
+	assert.match(narrow[0]!, /全文匹配 14 行/);
 	assert.ok(narrow.every((line) => visibleWidth(line) <= 40));
 
 	const expanded = render(renderReadAnchorsResult(result, options(true), theme, context), 120);
 	assert.equal(expanded.filter((line) => line.includes(" │ ")).length, lines.length);
 	assert.match(expanded.at(-1)!, /^29 AAB │ match 14 /);
+
+	for (const totalMatches of [0, 14]) {
+		const empty: TextResult = {
+			content: [],
+			details: {
+				disposition: "succeeded",
+				read: {
+					...result.details.read!,
+					requested: { ...result.details.read!.requested, offset: 30 },
+					actual: { lineCount: 0, totalLines: 30 },
+					lines: [],
+					totalMatches,
+				},
+			},
+		};
+		const output = render(renderReadAnchorsResult(empty, options(), theme, context), 40);
+		assert.equal(output.length, 1);
+		assert.ok(visibleWidth(output[0]!) <= 40);
+		if (totalMatches === 0) assert.match(output[0]!, /无匹配/);
+		else {
+			assert.match(output[0]!, /本页 0/);
+			assert.match(output[0]!, /全文匹配 14/);
+		}
+	}
 });
 
 for (const text of ["x".repeat(30_000), "字🙂e\u0301".repeat(2_000)]) {
@@ -318,13 +337,13 @@ test("renderReadAnchorsResult limits continuation to the requested range", () =>
     };
     const output = render(renderReadAnchorsResult(result, options(true), theme, { args: { path: "notes.txt" } }), 80);
 
-    assert.equal(output[0], "read notes.txt:8-9 · 2 / 20 行");
+    assert.equal(output[0], "▾ read notes.txt:8-9 · 2 行");
     assert.ok(output.includes("8 AAB │ first"));
     assert.doesNotMatch(output.join("\n"), /下一页|继续读取/);
 
     result.details.read!.requested.limit = 4;
     const incomplete = render(renderReadAnchorsResult(result, options(true), theme, { args: { path: "notes.txt" } }), 80);
-    assert.equal(incomplete[0], "read notes.txt:8-9 · 2 / 20 行 · 未读完 · 续读 10");
+    assert.equal(incomplete[0], "▾ read notes.txt:8-9 · 2 行 · 未读完，续读 10");
     assert.ok(incomplete.some((line) => line.includes("继续读取请使用 offset: 10, limit: 2")));
 });
 
@@ -344,7 +363,7 @@ test("renderReadAnchorsResult folds structured errors to the actionable message"
         },
     };
 
-    assert.deepEqual(render(renderReadAnchorsResult(result, options(), theme, { isError: true })), ["read …", "× 读取失败 · 起始行 600 超出文件范围（文件共 599 行）。"]);
+    assert.deepEqual(render(renderReadAnchorsResult(result, options(), theme, { isError: true })), ["▸ read … · 读取失败：起始行 600 超出文件范围（文件共 599 行）。"]);
     assert.ok(render(renderReadAnchorsResult(result, options(true), theme, { isError: true })).some((line) => line.includes("请将 offset 设为 1 到 599")));
 });
 
@@ -727,8 +746,8 @@ test("failure rendering distinguishes read errors, write outcomes and conflictin
 		const result: TextResult = { content: [{ type: "text", text: "Diagnostic" }], details };
 		for (const expanded of [false, true]) {
 			assert.ok(render(renderFileChangesResult(result, options(expanded), theme, { isError: true }))[0]!.startsWith(label));
-			const readLabel = details.disposition === "succeeded" ? "! 状态不一致" : "× 读取失败";
-			assert.ok(render(renderReadAnchorsResult(result, options(expanded), theme, { isError: true }))[1]!.startsWith(readLabel));
+			const readLabel = details.disposition === "succeeded" ? "状态不一致" : "读取失败";
+			assert.ok(render(renderReadAnchorsResult(result, options(expanded), theme, { isError: true }))[0]!.includes(readLabel));
 		}
 	}
 });
@@ -753,8 +772,8 @@ for (const [operation, rawMessage] of [
 		const original = JSON.stringify(result);
 		const renderer = operation === "read" ? renderReadAnchorsResult : renderFileChangesResult;
 		const component = renderer(result, options(), theme, {});
-		const prefix = operation === "read" ? "× 读取失败 · " : operation === "apply" ? "× 未写入 · " : "× 未写入 · 补读失败：";
-		assert.deepEqual(component.render(180).slice(operation === "read" ? 1 : 0), [prefix + rawMessage]);
+		const prefix = operation === "read" ? "▸ read target.txt · 读取失败：" : operation === "apply" ? "× 未写入 · " : "× 未写入 · 补读失败：";
+		assert.deepEqual(render(component, 180), [prefix + rawMessage]);
 		for (const width of [0, 16, 40, 80]) {
 			assert.ok(component.render(width).every((line) => visibleWidth(line) <= width));
 		}

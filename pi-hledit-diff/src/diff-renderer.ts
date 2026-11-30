@@ -1,6 +1,7 @@
-import { keyHint, type Theme } from "@earendil-works/pi-coding-agent";
-import { indexedColor, mixColors, rgbColor, truncateToWidth, visibleWidth, type Color, type TextStyle } from "@earendil-works/pi-tui";
+import { keyText, type Theme } from "@earendil-works/pi-coding-agent";
+import { indexedColor, mixColors, rgbColor, visibleWidth, type Color, type TextStyle } from "@earendil-works/pi-tui";
 import { createHighlightedTextCache, escapeTerminalControls } from "./syntax-highlight.ts";
+import { truncatePlainText } from "./render-text.ts";
 import type { ChangePreviewLine, VerifiedChangePreview } from "./change-preview.ts";
 
 export type HleditRenderComponent = {
@@ -59,7 +60,7 @@ const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function expandHint(): string {
 	try {
-		return keyHint("app.tools.expand", "展开详情");
+		return `${keyText("app.tools.expand")} 展开详情`;
 	} catch {
 		return "按 Ctrl+O 展开";
 	}
@@ -428,7 +429,7 @@ export function renderStandaloneDiff(
 				: theme.style((" ".repeat(numberWidth + 3) + "│ ").padEnd(width), { fg: "dim", bg: "toolSuccessBg" });
 			for (const row of shown) {
 				output.push(row.kind === "meta"
-					? theme.fg(row === GAP_ROW ? "muted" : "dim", truncateToWidth(row.text, safeWidth))
+					? theme.fg(row === GAP_ROW ? "muted" : "dim", truncatePlainText(row.text, safeWidth))
 					: row.kind === "split"
 						? renderCell(row.left, leftWidth, "oldLineNumber")
 							+ theme.style(SPLIT_SEPARATOR, { fg: "dim", bg: "toolSuccessBg" })
@@ -438,7 +439,7 @@ export function renderStandaloneDiff(
 			if (rows.length > limit) {
 				const hint = expandHint();
 				const labels = expanded ? ["… 更多差异"] : [`预览已折叠 · ${hint}`, hint];
-				const label = labels.find((text) => visibleWidth(text) <= safeWidth) ?? truncateToWidth(labels[0]!, safeWidth);
+				const label = labels.find((text) => visibleWidth(text) <= safeWidth) ?? truncatePlainText(labels[0]!, safeWidth);
 				output.push(theme.fg(expanded ? "warning" : "muted", label));
 			}
 			return cachedLines = output;

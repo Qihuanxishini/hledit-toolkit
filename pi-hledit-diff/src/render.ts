@@ -1,5 +1,5 @@
 import { type AgentToolResult, type ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
-import { getCapabilities, hyperlink, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { getCapabilities, hyperlink, stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,6 +14,7 @@ import { fileChangeLineRanges } from "./file-changes.ts";
 import { normalizeToolPath } from "./read-args.ts";
 import { parseUpdatedAnchorSpans, type BatchAnchorContext } from "./post-edit-context.ts";
 import { createHighlightedTextCache, escapeTerminalControls } from "./syntax-highlight.ts";
+import { renderTextSpans, truncatePlainText, type TextSpan } from "./render-text.ts";
 import type { HleditErrorMetadata, HleditReadLine, HleditToolKind, TextResult } from "./result.ts";
 
 export type RenderComponent = HleditRenderComponent;
@@ -144,7 +145,7 @@ function fitReadPath(path: string, width: number): string {
 		const tail = `…/${parts.slice(index).join("/")}`;
 		if (visibleWidth(tail) <= width) return tail;
 	}
-	return truncateToWidth(parts.at(-1) || path, width, "…");
+	return truncatePlainText(parts.at(-1) || path, width);
 }
 
 type ReadHeading = {
@@ -165,23 +166,27 @@ export function renderReadHeading(heading: ReadHeading, theme: RenderTheme, cont
 		if (width === 0) return [];
 		const summaryLabel = summary ? ` · ${summary}` : "";
 		const titleText = pattern === undefined ? "read" : width < 17 + filenameWidth + visibleWidth(summaryLabel) ? "search" : "search anchors";
-		const title = `${theme.fg("dim", context.expanded ? "▾" : "▸")} ${theme.fg("toolTitle", theme.bold(titleText))} `;
-		const titleWidth = visibleWidth(title);
+		const titleWidth = visibleWidth(titleText) + 3;
 		const summaryWidth = Math.max(0, width - titleWidth - 1);
-		const suffix = truncateToWidth(summaryLabel, summaryWidth, "…");
+		const suffix = truncatePlainText(summaryLabel, summaryWidth);
 		const noticeLabel = notice ? ` · ${notice}` : "";
 		const inlineNotice = titleWidth + 1 + visibleWidth(suffix + noticeLabel) <= width ? noticeLabel : "";
 		const targetWidth = Math.max(0, width - titleWidth - visibleWidth(suffix + inlineNotice));
 		const detailWidth = Math.max(0, targetWidth - filenameWidth);
-		const rangeText = range ? truncateToWidth(`:${range}`, detailWidth, "…") : "";
-		const patternText = truncateToWidth(patternLabel, Math.max(0, detailWidth - visibleWidth(rangeText)), "…");
+		const rangeText = range ? truncatePlainText(`:${range}`, detailWidth) : "";
+		const patternText = truncatePlainText(patternLabel, Math.max(0, detailWidth - visibleWidth(rangeText)));
 		const pathWidth = Math.max(0, targetWidth - visibleWidth(rangeText + patternText));
-		const pathText = theme.fg("accent", fitReadPath(display, pathWidth));
-		const target = path ? linkedToolPath(pathText, path, context) : pathText;
 		const noticeColor = heading.noticeColor ?? "warning";
 		return [
-			truncateToWidth(title + target + theme.fg("muted", rangeText + patternText + suffix) + theme.fg(noticeColor, inlineNotice), width, "…"),
-			...(!inlineNotice && notice ? [truncateToWidth(theme.fg(noticeColor, notice), width, "…")] : []),
+			renderTextSpans([
+				{ text: `${context.expanded ? "▾" : "▸"} `, render: (text) => theme.fg("dim", text) },
+				{ text: `${titleText} `, render: (text) => theme.fg("toolTitle", theme.bold(text)) },
+				{ text: fitReadPath(display, pathWidth), render: (text) => path
+					? linkedToolPath(theme.fg("accent", text), path, context) : theme.fg("accent", text) },
+				{ text: rangeText + patternText + suffix, render: (text) => theme.fg("muted", text) },
+				{ text: inlineNotice, render: (text) => theme.fg(noticeColor, text) },
+			], width, "…"),
+			...(!inlineNotice && notice ? [theme.fg(noticeColor, truncatePlainText(notice, width))] : []),
 		];
 	});
 }
@@ -285,7 +290,7 @@ function createAnchoredSourceRowsComponent(
 			const previous = columns?.[lineIndex - 1];
 			if (column && previous && Number(column.number) > Number(previous.number) + 1) {
 				const gap = formatLineRange(Number(previous.number) + 1, Number(column.number) - 1);
-				rendered.push(truncateToWidth(theme.fg("dim", `  ⋯ 第 ${gap} 行未显示`), width, "…"));
+				rendered.push(theme.fg("dim", truncatePlainText(`  ⋯ 第 ${gap} 行未显示`, width)));
 			}
 			const highlighted = highlighter.highlight(line);
 			const sourceRows = highlighted.width <= contentWidth
@@ -293,12 +298,17 @@ function createAnchoredSourceRowsComponent(
 				: wrapTextWithAnsi(highlighted.text, contentWidth);
 			const wrapped = sourceRows.length > 0 ? sourceRows : [""];
 			for (const [index, source] of wrapped.entries()) {
-				const anchor = index > 0 ? " ".repeat(anchorWidth)
-					: column ? theme.fg("accent", `${column.number.padStart(numberWidth, " ")} ${column.hash}`)
-					: theme.fg("accent", line.anchor.padStart(anchorWidth, " "));
-				const prefix = `${anchor}${theme.fg("dim", " │ ")}`;
-				const renderedLine = `${prefix}${source}`;
-				rendered.push(width > prefixWidth ? renderedLine : truncateToWidth(renderedLine, width, ""));
+				const anchorText = index > 0 ? " ".repeat(anchorWidth)
+					: column ? `${column.number.padStart(numberWidth, " ")} ${column.hash}`
+					: line.anchor.padStart(anchorWidth, " ");
+				const renderAnchor = (text: string) => index > 0 ? text : theme.fg("accent", text);
+				rendered.push(width > prefixWidth
+					? renderAnchor(anchorText) + theme.fg("dim", " │ ") + source
+					: renderTextSpans([
+						{ text: anchorText, render: renderAnchor },
+						{ text: " │ ", render: (text) => theme.fg("dim", text) },
+						{ text: stripTerminalSequences(source), render: (text) => highlighter.highlight({ content: text }).text },
+					], width));
 			}
 		}
 		return rendered;
@@ -366,8 +376,7 @@ function renderApplyFailure(result: RenderResult, expanded: boolean, theme: Rend
 	return component((width) => {
 		if (width <= 0) return [];
 		if (!expanded) {
-			const text = theme.fg(color, `${label} · ${summary}`);
-			return [truncateToWidth(text, width, "…")];
+			return [theme.fg(color, truncatePlainText(`${label} · ${summary}`, width))];
 		}
 		return rawLines.flatMap((line, index) => wrapTextWithAnsi(
 			theme.fg(index === 0 ? color : "muted", `${index === 0 ? label + " ·" : " "} ${escapeTerminalControls(line)}`), width,
@@ -392,11 +401,13 @@ export function renderHleditCall(
 		const escapedPath = path ? escapeTerminalControls(path) : undefined;
 		const suffixText = operationCount === undefined ? undefined : `（${operationCount} 项操作）`;
 		return component((width) => {
-			const title = theme.fg("toolTitle", theme.bold(titleText));
-			const styledPath = path && escapedPath ? linkedToolPath(theme.fg("accent", escapedPath), path, context) : undefined;
-			const target = styledPath ? styledPath + (range ? theme.fg("warning", `:${range}`) : "") : theme.fg("dim", "…");
-			const suffix = suffixText === undefined ? "" : theme.fg("muted", suffixText);
-			return [truncateToWidth(`${title} ${target}${suffix}`, width, "")];
+			return [renderTextSpans([
+				{ text: `${titleText} `, render: (text) => theme.fg("toolTitle", theme.bold(text)) },
+				{ text: escapedPath || "…", render: (text) => path && escapedPath
+					? linkedToolPath(theme.fg("accent", text), path, context) : theme.fg("dim", text) },
+				{ text: path && escapedPath && range ? `:${range}` : "", render: (text) => theme.fg("warning", text) },
+				{ text: suffixText ?? "", render: (text) => theme.fg("muted", text) },
+			], width)];
 		});
 	});
 }
@@ -414,27 +425,33 @@ export function renderReadAnchorsResult(
 	);
 }
 
-function successfulChangeSummary(result: RenderResult, theme: RenderTheme): string {
+function successfulChangeSummary(result: RenderResult, theme: RenderTheme, width: number): string {
 	if (result.details.contentChanged === false) {
 		const edits = typeof result.details.editsApplied === "number" ? result.details.editsApplied : undefined;
 		const checked = edits === undefined ? "无需修改" : `无需修改 • 已检查 ${edits} 项操作`;
-		return `${theme.fg("success", "✓")} ${theme.fg("toolOutput", checked)}`;
+		return renderTextSpans([
+			{ text: "✓ ", render: (text) => theme.fg("success", text) },
+			{ text: checked, render: (text) => theme.fg("toolOutput", text) },
+		], width);
 	}
 	const edits = typeof result.details.editsApplied === "number" ? result.details.editsApplied : undefined;
 	const first = typeof result.details.firstChangedLine === "number" ? result.details.firstChangedLine : undefined;
 	const last = typeof result.details.lastChangedLine === "number" ? result.details.lastChangedLine : undefined;
 	const added = typeof result.details.linesAdded === "number" ? result.details.linesAdded : undefined;
 	const deleted = typeof result.details.linesDeleted === "number" ? result.details.linesDeleted : undefined;
-	const pieces = [
-		theme.fg("success", "✓"),
-		theme.fg("toolOutput", edits === undefined ? "修改已应用" : `已应用 ${edits} 项修改`),
+	const pieces: TextSpan[] = [
+		{ text: "✓ ", render: (text) => theme.fg("success", text) },
+		{ text: edits === undefined ? "修改已应用" : `已应用 ${edits} 项修改`, render: (text) => theme.fg("toolOutput", text) },
 	];
 	const range = formatLineRange(first, last);
-	if (range) pieces.push(theme.fg("muted", `• 第 ${range} 行`));
+	if (range) pieces.push({ text: ` • 第 ${range} 行`, render: (text) => theme.fg("muted", text) });
 	if (added !== undefined || deleted !== undefined) {
-		pieces.push(theme.fg("toolDiffAdded", `+${added ?? 0}`), theme.fg("toolDiffRemoved", `-${deleted ?? 0}`));
+		pieces.push(
+			{ text: ` +${added ?? 0}`, render: (text) => theme.fg("toolDiffAdded", text) },
+			{ text: ` -${deleted ?? 0}`, render: (text) => theme.fg("toolDiffRemoved", text) },
+		);
 	}
-	return pieces.join(" ");
+	return renderTextSpans(pieces, width);
 }
 
 type ApplyRenderDetails = {
@@ -464,7 +481,7 @@ export function renderFileChangesResult(
 		["apply", result.content, result.details, options.expanded, Boolean(options.isPartial), Boolean(context.isError), pathFromContext(context), theme],
 		() => {
 			if (options.isPartial) {
-		return component((width) => [truncateToWidth(theme.fg("warning", "正在应用锚点修改…"), width, "")]);
+		return component((width) => [theme.fg("warning", truncatePlainText("正在应用锚点修改…", width, ""))]);
 	}
 	if (result.details.disposition !== "succeeded" || context.isError) {
 		return renderApplyFailure(result, options.expanded, theme);
@@ -490,7 +507,7 @@ export function renderFileChangesResult(
 	const diffComponent = changePreview ? renderStandaloneDiff(changePreview, path, options.expanded, theme, summaryStats) : undefined;
 	const changeBodyComponent = diffComponent ?? component((width) => {
 		if (width === 0) return [];
-		return [truncateToWidth(successfulChangeSummary(result, theme), width, "")];
+		return [successfulChangeSummary(result, theme, width)];
 	});
 
 	const updatedAnchorSpans = parsedDetails.updatedAnchorSpans;
@@ -513,18 +530,18 @@ export function renderFileChangesResult(
 		if (updatedAnchorRows) {
 			lines.push(
 				"",
-				truncateToWidth(theme.fg("muted", theme.bold(updatedAnchorHeading)), width, ""),
+				theme.fg("muted", theme.bold(truncatePlainText(updatedAnchorHeading, width, ""))),
 				...updatedAnchorRows.render(width),
 			);
 			if (anchorSpanTruncated) {
-				lines.push(truncateToWidth(theme.fg("warning", "更新后的锚点 span 或行内容已截断；编辑前请重新读取所需范围"), width, ""));
+				lines.push(theme.fg("warning", truncatePlainText("更新后的锚点 span 或行内容已截断；编辑前请重新读取所需范围", width, "")));
 			}
 		}
 		if (diffWarning) {
-			lines.push(truncateToWidth(theme.fg("warning", `差异警告：${escapeTerminalControls(diffWarning)}`), width, ""));
+			lines.push(theme.fg("warning", truncatePlainText(`差异警告：${escapeTerminalControls(diffWarning)}`, width, "")));
 		}
 		for (const warning of writeWarnings) {
-			lines.push(truncateToWidth(theme.fg("warning", `写入警告：${escapeTerminalControls(warning)}`), width, ""));
+			lines.push(theme.fg("warning", truncatePlainText(`写入警告：${escapeTerminalControls(warning)}`, width, "")));
 		}
 		return lines;
 	}, () => {

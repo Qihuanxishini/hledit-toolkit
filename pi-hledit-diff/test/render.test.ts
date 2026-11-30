@@ -267,6 +267,49 @@ test("renderReadAnchorsResult folds search to one line and expands the source", 
 	}
 });
 
+for (const mode of ["truecolor", "256color"] as const) {
+	test(`truncated search headings keep native Box background and summary color (${mode})`, () => {
+		const nativeTheme = createNativeTheme(mode, "#283228");
+		const path = "src/tool-result.integration.test.ts";
+		const pattern = "renderReadAnchorsResult|renderHleditCall|匹配🙂e\u0301|".repeat(8);
+		const result: TextResult = {
+			content: [{ type: "text", text: "proof_id: search-proof\n1#AAA:match" }],
+			details: {
+				disposition: "succeeded", proofId: "search-proof",
+				read: {
+					path, revision: `sha256:${"0".repeat(64)}`,
+					requested: { offset: 1, limit: 20, pattern },
+					actual: { firstLine: 1, lastLine: 1, lineCount: 1, totalLines: 100 },
+					lines: [{ line: 1, anchor: "1#AAA", text: "match", textTruncated: false }],
+					truncated: false, textTruncated: false, eof: true, totalMatches: 1,
+				},
+			},
+		};
+		const snapshot = JSON.stringify(result);
+		const component = renderReadAnchorsResult(result, options(), nativeTheme, { args: { path, pattern }, cwd: process.cwd() });
+		const box = new Box(1, 1, (text) => nativeTheme.bg("toolSuccessBg", text));
+		box.addChild(component);
+		for (const width of [1, 8, 18, 40, 80, 120, 180]) {
+			const content = component.render(width);
+			assert.equal(content.length, 1);
+			assert.ok(visibleWidth(content[0]!) <= width);
+			assert.doesNotMatch(content[0]!, /\x1b\[(?:0|49)?m/);
+			const rows = box.render(width + 2);
+			assert.equal(rows.length, 3);
+			assert.ok(rows.every((row) => visibleWidth(row) === width + 2));
+			assert.ok(rows.every((row) => row.startsWith(nativeTheme.getBgAnsi("toolSuccessBg")) && row.endsWith("\x1b[49m")));
+			if (width >= 80) {
+				const summary = "… · 全文匹配 1 行";
+				assert.ok(content[0]!.includes(summary));
+				const mutedStart = nativeTheme.fg("muted", "x").split("x")[0]!;
+				const beforeSummary = content[0]!.slice(0, content[0]!.indexOf(summary));
+				assert.equal([...beforeSummary.matchAll(/\x1b\[[0-9;]*m/g)].at(-1)?.[0], mutedStart);
+			}
+		}
+		assert.equal(JSON.stringify(result), snapshot);
+	});
+}
+
 for (const text of ["x".repeat(30_000), "字🙂e\u0301".repeat(2_000)]) {
 	for (const multiWindow of [false, true]) {
 		test(`collapsed ${multiWindow ? "multi-window" : "single-window"} anchor preview stays single-line and expands cleanly (${text.length} characters)`, () => {

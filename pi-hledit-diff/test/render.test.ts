@@ -116,26 +116,55 @@ test("diff invalidation refreshes native theme colors", () => {
 });
 test("renderHleditCall keeps running search headings free of progress and parameter details", () => {
 	assert.deepEqual(render(renderHleditCall("search_anchors", { path: "src/a.ts", offset: 3, limit: 5, pattern: "token", context: 2 }, theme, { isPartial: true })), [
-		'▸ search anchors src/a.ts · "token"',
+		'◐ search anchors src/a.ts · "token"',
 	]);
 });
 
 
 test("renderHleditCall keeps literal and case flags out of the compact heading", () => {
 	assert.deepEqual(render(renderHleditCall("search_anchors", { path: "src/a.ts", pattern: "Token", literal: true, ignore_case: true }, theme)), [
-		'▸ search anchors src/a.ts · "Token"',
+		'● search anchors src/a.ts · "Token"',
 	]);
 });
 
 test("renderHleditCall shows only explicit read windows while running without guessing a default range", () => {
 	assert.deepEqual(render(renderHleditCall("read_anchors", { path: "src/a.ts" }, theme, { isPartial: true })), [
-		"▸ read src/a.ts",
+		"◐ read src/a.ts",
 	]);
 	assert.deepEqual(render(renderHleditCall("read_anchors", { path: "src/a.ts", windows: [{ offset: 41, limit: 160 }] }, theme, { isPartial: true })), [
-		"▸ read src/a.ts:41-200",
+		"◐ read src/a.ts:41-200",
 	]);
 });
 
+test("status dots follow execution state without reusing stale call components", () => {
+	const args = { path: "src/a.ts" };
+	for (const kind of ["read_anchors", "search_anchors", "apply_file_changes"] as const) {
+		let previous;
+		for (const [isPartial, executionStarted, isError, color, glyph] of [
+			[true, false, false, "muted", "◐ "],
+			[true, true, false, "accent", "◐ "],
+			[false, true, false, "success", "● "],
+			[false, true, true, "error", "● "],
+		] as const) {
+			const context = { args, isPartial, executionStarted, isError, lastComponent: previous };
+			const call = renderHleditCall(kind, args, coloredTheme, context);
+			assert.notEqual(call, previous);
+			if (kind === "apply_file_changes" || isPartial) {
+				assert.ok(call.render(80)[0]!.startsWith(coloredTheme.fg(color, glyph)));
+				for (const width of [1, 2, 8, 20, 40]) {
+					assert.ok(call.render(width).every((line) => visibleWidth(line) <= width));
+				}
+			} else {
+				assert.deepEqual(call.render(80), []);
+				const result: TextResult = { content: [], details: { disposition: isError ? "rejected" : "succeeded" } };
+				const heading = renderReadAnchorsResult(result, options(), coloredTheme, context);
+				assert.ok(heading.render(80)[0]!.startsWith(coloredTheme.fg(color, glyph)));
+			}
+			assert.equal(renderHleditCall(kind, args, coloredTheme, { ...context, lastComponent: call }), call);
+			previous = call;
+		}
+	}
+});
 test("renderHleditCall hyperlinks paths when the terminal supports them", () => {
     const previous = getCapabilities();
     setCapabilities({ ...previous, hyperlinks: true });
@@ -151,7 +180,7 @@ test("renderHleditCall hyperlinks paths when the terminal supports them", () => 
 test("renderHleditCall includes changed range and operation count", () => {
 	assert.deepEqual(
 		render(renderHleditCall("apply_file_changes", { path: "src/a.ts", changes: [{ action: "replace", anchors: ["4#AAB", "6#BBK"], lines: "" }] }, theme)),
-		["apply changes src/a.ts:4-6（1 项操作）"],
+		["● apply changes src/a.ts:4-6（1 项操作）"],
 	);
 });
 
@@ -164,7 +193,7 @@ test("renderHleditCall preserves separate ranges for multiple operations", () =>
 				theme,
 			),
 		),
-		["apply changes src/a.ts:484-489,482（2 项操作）"],
+		["● apply changes src/a.ts:484-489,482（2 项操作）"],
 	);
 });
 
@@ -193,11 +222,11 @@ test("renderReadAnchorsResult folds to a single summary line when collapsed and 
     };
     const collapsed = render(renderReadAnchorsResult(result, options(), theme, { args: { path: "notes.txt" } }), 120);
     assert.equal(collapsed.length, 1);
-    assert.equal(collapsed[0], "▸ read notes.txt:1-14 · 14 行");
+    assert.equal(collapsed[0], "● read notes.txt:1-14 · 14 行");
     assert.ok(collapsed.every((line) => visibleWidth(line) <= 120));
 
     const expanded = render(renderReadAnchorsResult(result, options(true), theme, { args: { path: "notes.txt" } }), 80);
-    assert.equal(expanded[0], "▾ read notes.txt:1-14 · 14 行");
+    assert.equal(expanded[0], "● read notes.txt:1-14 · 14 行");
     assert.equal(expanded[1], " 1 AAB │ line 1");
     assert.ok(expanded.some((line) => line.includes("14 AAB │ line 14")));
     assert.ok(expanded.every((line) => visibleWidth(line) <= 80));
@@ -231,7 +260,7 @@ test("renderReadAnchorsResult folds search to one line and expands the source", 
 	const context = { args: { path: "tool-result.integration.test.ts", pattern: "match" } };
 	const collapsed = renderReadAnchorsResult(result, options(), theme, context);
 	const wide = render(collapsed, 120);
-	assert.deepEqual(wide, ['▸ search anchors tool-result.integration.test.ts · "match" · 全文匹配 14 行']);
+	assert.deepEqual(wide, ['● search anchors tool-result.integration.test.ts · "match" · 全文匹配 14 行']);
 
 	const narrow = render(collapsed, 40);
 	assert.equal(narrow.length, 1);
@@ -381,13 +410,13 @@ test("renderReadAnchorsResult omits continuation from rendered output", () => {
     };
     const output = render(renderReadAnchorsResult(result, options(true), theme, { args: { path: "notes.txt" } }), 80);
 
-    assert.equal(output[0], "▾ read notes.txt:8-9 · 2 行");
+    assert.equal(output[0], "● read notes.txt:8-9 · 2 行");
     assert.ok(output.includes("8 AAB │ first"));
     assert.doesNotMatch(output.join("\n"), /未读完|续读|下一页|继续读取/);
 
     result.details.read!.requested.limit = 4;
     const incomplete = render(renderReadAnchorsResult(result, options(true), theme, { args: { path: "notes.txt" } }), 80);
-    assert.equal(incomplete[0], "▾ read notes.txt:8-9 · 2 行");
+    assert.equal(incomplete[0], "● read notes.txt:8-9 · 2 行");
     assert.doesNotMatch(incomplete.join("\n"), /未读完|续读|下一页|继续读取/);
 });
 
@@ -407,7 +436,7 @@ test("renderReadAnchorsResult folds structured errors to the actionable message"
         },
     };
 
-    assert.deepEqual(render(renderReadAnchorsResult(result, options(), theme, { isError: true })), ["▸ read … · × 起始行 600 超出文件范围（文件共 599 行）。"]);
+    assert.deepEqual(render(renderReadAnchorsResult(result, options(), theme, { isError: true })), ["● read … · × 起始行 600 超出文件范围（文件共 599 行）。"]);
     assert.ok(render(renderReadAnchorsResult(result, options(true), theme, { isError: true })).some((line) => line.includes("请将 offset 设为 1 到 599")));
 });
 
@@ -817,7 +846,7 @@ for (const [operation, rawMessage] of [
 		const renderer = operation === "read" ? renderReadAnchorsResult : renderFileChangesResult;
 		const component = renderer(result, options(), theme, {});
 		const expected = operation === "read"
-			? "▸ read target.txt · × 目标不存在（ENOENT）"
+			? "● read target.txt · × 目标不存在（ENOENT）"
 			: `${operation === "apply" ? "× 未写入 · " : "× 未写入 · 补读失败："}${rawMessage}`;
 		assert.deepEqual(render(component, 180), [expected]);
 		for (const width of [0, 16, 40, 80]) {

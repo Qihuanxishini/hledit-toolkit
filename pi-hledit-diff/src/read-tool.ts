@@ -45,9 +45,9 @@ export function createAnchoredReadTool(cwd: string, evidence: ReadEvidenceStore,
 			const nativeContext = { ...context, lastComponent: undefined };
 			const nativeResult = result as Awaited<ReturnType<typeof native.execute>>;
 			const hasImage = result.content.some((block) => block.type === "image") || nativeResult.details?.imageUnsupportedByModel;
-			output.addChild(hasImage ? native.renderCall!(context.args, theme, nativeContext) : renderReadHeading({
+			output.addChild(renderReadHeading({
 				path: normalizeToolPath(context.args.path),
-				summary: emptyFile ? "空文件" : "只读文本",
+				summary: hasImage ? undefined : emptyFile ? "空文件" : "只读文本",
 			}, theme, { ...context, expanded: options.expanded }));
 			if (!emptyFile) output.addChild(native.renderResult!(nativeResult, options, theme, nativeContext));
 			return output;

@@ -27,8 +27,16 @@ type ToolRenderContextLike = {
 	cwd?: string;
 	lastComponent?: unknown;
 	isPartial?: boolean;
+	executionStarted?: boolean;
 	expanded?: boolean;
 };
+
+function statusDotSpan(theme: RenderTheme, context: ToolRenderContextLike): TextSpan {
+	const text = context.isPartial ? "◐ " : "● ";
+	const color = context.isPartial ? (context.executionStarted === false ? "muted" : "accent")
+		: context.isError ? "error" : "success";
+	return { text, render: (value) => theme.fg(color, value) };
+}
 
 const renderComponentKeys = new WeakMap<object, readonly unknown[]>();
 
@@ -179,7 +187,7 @@ export function renderReadHeading(heading: ReadHeading, theme: RenderTheme, cont
 		const noticeColor = heading.noticeColor ?? "warning";
 		return [
 			renderTextSpans([
-				{ text: `${context.expanded ? "▾" : "▸"} `, render: (text) => theme.fg("dim", text) },
+				statusDotSpan(theme, context),
 				{ text: `${titleText} `, render: (text) => theme.fg("toolTitle", theme.bold(text)) },
 				{ text: fitReadPath(display, pathWidth), render: (text) => path
 					? linkedToolPath(theme.fg("accent", text), path, context) : theme.fg("accent", text) },
@@ -192,7 +200,7 @@ export function renderReadHeading(heading: ReadHeading, theme: RenderTheme, cont
 }
 
 export function renderReadCall(args: unknown, theme: RenderTheme, context: ToolRenderContextLike = {}): RenderComponent {
-	return reuseComponent(context.lastComponent, ["read-call", args, theme, context.cwd, context.isPartial, context.expanded], () => {
+	return reuseComponent(context.lastComponent, ["read-call", args, theme, context.cwd, context.isPartial, context.executionStarted, Boolean(context.isError), context.expanded], () => {
 		// [喵喵喵]: 完成后的标题由结果槽合并输出；返回空组件不占行，也不触发宿主 fallback。
 		if (context.isPartial === false) return component(() => []);
 		const pattern = isRecord(args) && typeof args.pattern === "string" ? args.pattern : undefined;
@@ -214,7 +222,7 @@ function renderCompactReadResult(
 	const args = isRecord(context.args) ? context.args : {};
 	const path = pathFromContext(context) ?? result.details.path ?? read?.path ?? windowsRead?.path;
 	const pattern = read?.requested.pattern ?? (typeof args.pattern === "string" ? args.pattern : undefined);
-	const headingContext = { ...context, expanded: options.expanded };
+	const headingContext = { ...context, isPartial: options.isPartial, expanded: options.expanded };
 	if (result.details.disposition !== "succeeded" || context.isError) {
 		const conflict = result.details.disposition === "succeeded";
 		const heading = renderReadHeading({
@@ -391,7 +399,7 @@ export function renderHleditCall(
 	context: ToolRenderContextLike = {},
 ): RenderComponent {
 	if (kind !== "apply_file_changes") return renderReadCall(args, theme, context);
-	return reuseComponent(context.lastComponent, ["call", kind, args, theme, context.cwd, Boolean(context.isError)], () => {
+	return reuseComponent(context.lastComponent, ["call", kind, args, theme, context.cwd, context.isPartial, context.executionStarted, Boolean(context.isError)], () => {
 		const input = isRecord(args) ? args : {};
 		const path = typeof input.path === "string" ? normalizeToolPath(input.path) : undefined;
 		const changes = Array.isArray(input.changes) ? input.changes : undefined;
@@ -402,6 +410,7 @@ export function renderHleditCall(
 		const suffixText = operationCount === undefined ? undefined : `（${operationCount} 项操作）`;
 		return component((width) => {
 			return [renderTextSpans([
+				statusDotSpan(theme, context),
 				{ text: `${titleText} `, render: (text) => theme.fg("toolTitle", theme.bold(text)) },
 				{ text: escapedPath || "…", render: (text) => path && escapedPath
 					? linkedToolPath(theme.fg("accent", text), path, context) : theme.fg("dim", text) },

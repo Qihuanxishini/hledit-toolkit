@@ -314,7 +314,14 @@ function renderLine(slice: LineSlice, width: number, numberWidth: number, theme:
 	let content = "";
 	let chunk = "";
 	let spanIndex = 0;
-	let activeSpan = 0;
+	let spanLimit = spans.length - 1;
+	// [喵喵喵]: 折行从首个 end > slice.start 的语法区间开始，避免每个片段重扫前缀。
+	while (spanIndex < spanLimit) {
+		const middle = Math.floor((spanIndex + spanLimit) / 2);
+		if (slice.start >= spans[middle]!.end) spanIndex = middle + 1;
+		else spanLimit = middle;
+	}
+	let activeSpan = spanIndex;
 	let emphasized = false;
 	const flush = () => {
 		if (chunk) content += theme.style(chunk, { fg: "text", ...spans[activeSpan]?.style, bg: emphasized ? colors?.emphasis ?? bg : bg });

@@ -139,7 +139,7 @@ test("renderHleditCall shows only explicit read windows while running without gu
 test("status dots follow execution state without reusing stale call components", () => {
 	const args = { path: "src/a.ts" };
 	for (const kind of ["read_anchors", "search_anchors", "apply_file_changes"] as const) {
-		let previous;
+		let previous: ReturnType<typeof renderHleditCall> | undefined;
 		for (const [isPartial, executionStarted, isError, color, glyph] of [
 			[true, false, false, "muted", "◐ "],
 			[true, true, false, "accent", "◐ "],

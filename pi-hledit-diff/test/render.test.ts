@@ -933,6 +933,29 @@ test("renderFileChangesResult shows a durability warning", () => {
 });
 
 
+test("collapsed diffs use the host binding and refresh cached hints when rebound or unbound", () => {
+	const result: TextResult = {
+		content: [],
+		details: {
+			disposition: "succeeded",
+			changePreview: {
+				truncated: false,
+				lines: Array.from({ length: 25 }, (_, index) => ({ kind: "add", newLine: index + 1, text: "value" })),
+			},
+		},
+	};
+	let binding = "alt+o";
+	const keyText = (id: string) => { assert.equal(id, "app.tools.expand"); return binding; };
+	const first = renderFileChangesResult(result, options(), theme, { keyText });
+	assert.equal(first.render(80).at(-1), "预览已折叠 · alt+o 展开详情");
+	binding = "f4";
+	const rebound = renderFileChangesResult(result, options(), theme, { keyText, lastComponent: first });
+	assert.equal(rebound.render(80).at(-1), "预览已折叠 · f4 展开详情");
+	binding = "";
+	const unbound = renderFileChangesResult(result, options(), theme, { keyText, lastComponent: rebound });
+	assert.equal(unbound.render(80).at(-1), "预览已折叠");
+});
+
 test("collapsed diffs only color visible rows while keeping complete summary counts", () => {
 	const diff = { truncated: false, lines: Array.from({ length: 2_000 }, (_, index) => ({ kind: "add" as const, newLine: index + 1, text: `value-${index}` })) };
 	let calls = 0;
@@ -946,7 +969,7 @@ test("collapsed diffs only color visible rows while keeping complete summary cou
 		calls = 0;
 		const rows = component.render(width);
 		assert.match(rows[0]!, /\+2000/);
-		assert.ok(rows.some((line) => line.includes("展开")));
+		assert.equal(rows.at(-1), "预览已折叠");
 		assert.ok(rows.length <= 29);
 		assert.ok(rows.every((line) => visibleWidth(line) <= width));
 		assert.ok(calls < 200, `${calls} color calls for ${rows.length} visible rows`);
@@ -965,7 +988,7 @@ test("a long first diff row only colors visible wrapped fragments", () => {
 	for (const width of [80, 120]) {
 		calls = 0;
 		const rows = component.render(width);
-		assert.ok(rows.some((line) => line.includes("展开")));
+		assert.equal(rows.at(-1), "预览已折叠");
 		assert.ok(rows.length <= 29);
 		assert.ok(rows.every((line) => visibleWidth(line) <= width));
 		assert.ok(calls < 200, `${calls} color calls for a wrapped row`);
@@ -982,7 +1005,7 @@ test("long highlighted diff rows keep wrapping bounded by the visible row budget
 	] }, "sample.ts", false, theme)!;
 	for (const width of [80, 160]) {
 		const rows = component.render(width);
-		assert.ok(rows.some((line) => line.includes("展开")));
+		assert.equal(rows.at(-1), "预览已折叠");
 		assert.ok(rows.length <= (width >= 120 ? 28 : 27));
 		assert.ok(rows.every((line) => visibleWidth(line) <= width));
 	}

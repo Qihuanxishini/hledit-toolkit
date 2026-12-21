@@ -47,7 +47,7 @@ pi-hledit-diff/
 
 参数由宿主和插件在本地验证，不要求额外模型/provider 配置。CLI 健康且没有其他 read/edit 覆盖时，在 `session_start` 动态注册；所有扩展加载结束后依据 `sourceInfo` 检查冲突，Hash 与 Snow 等后端必须互斥。`getAllTools()` 中缺失的工具可能被 `--tools` / `--exclude-tools` 过滤，不视为其他覆盖；只读会话仍可读取和建立 proof，不启用被过滤的 edit。激活状态由宿主管理，不在 agent turn 或分支恢复时强制启用工具。启动失败不替换原工具；接管后失败保持 fail-closed，不暗中恢复普通 edit。`/hledit-status` 重新检查后可启用宿主允许的锚点工具。`session_start`（包括切换、分叉和 reload）与 `session_tree` 恢复当前分支证据。
 
-宿主开发验证基线为 Pi 1.6.1。`read` 的模型直调建立证据；嵌套调用通过 `parentToolCallId` 识别并委托原生读取，不建立 proof，因为宿主不会持久化嵌套完整结果。其余三个工具为 `model-only`。读取 annotations 声明本地只读，edit 声明破坏性写入；权限仍由宿主及权限扩展决定。旧专用工具只识别历史结构化结果，不注册可调用别名；通用 read/edit 历史必须具有本插件 evidenceVersion 才能重放。
+宿主开发验证基线为 Pi 1.10.0。`read` 的模型直调建立证据；嵌套调用通过 `parentToolCallId` 识别并委托原生读取，不建立 proof，因为宿主不会持久化嵌套完整结果。其余三个工具为 `model-only`。读取 annotations 声明本地只读，edit 声明破坏性写入；权限仍由宿主及权限扩展决定。旧专用工具只识别历史结构化结果，不注册可调用别名；通用 read/edit 历史必须具有本插件 evidenceVersion 才能重放。
 
 公开 schema、description 和 promptGuidelines 保留操作边界、字段语义、proof 与失败恢复约束，不重复展开相同规则。静态工具字符数只作规模检查，token 收益必须按真实完整任务链计量。
 

@@ -1,4 +1,4 @@
-import { keyText, type Theme } from "@earendil-works/pi-coding-agent";
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import { indexedColor, mixColors, rgbColor, visibleWidth, type Color, type TextStyle } from "@earendil-works/pi-tui";
 import { createHighlightedTextCache, escapeTerminalControls } from "./syntax-highlight.ts";
 import { truncatePlainText } from "./render-text.ts";
@@ -57,14 +57,6 @@ const SPLIT_SEPARATOR = " │ ";
 const MAX_EXPANDED_DIFF_LINES = 2000;
 const GAP_ROW: DiffMetaLine = { kind: "meta", text: "…" };
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-function expandHint(): string {
-	try {
-		return `${keyText("app.tools.expand")} 展开详情`;
-	} catch {
-		return "按 Ctrl+O 展开";
-	}
-}
 
 function makePalette(theme: HleditRenderTheme): RowPalette {
 	const base = theme.colors.toolSuccessBg;
@@ -380,6 +372,7 @@ export function renderStandaloneDiff(
 	expanded: boolean,
 	theme: HleditRenderTheme,
 	summaryStats?: DiffSummaryStats,
+	expandKey?: string,
 ): HleditRenderComponent | undefined {
 	let prepared = preparedDiffCache.get(preview);
 	if (!prepared) {
@@ -444,8 +437,8 @@ export function renderStandaloneDiff(
 						: renderLine(row.slice, safeWidth, numberWidth, theme, palette ??= makePalette(theme), spansFor(row.slice.line)));
 			}
 			if (rows.length > limit) {
-				const hint = expandHint();
-				const labels = expanded ? ["… 更多差异"] : [`预览已折叠 · ${hint}`, hint];
+				const hint = expandKey && `${expandKey} 展开详情`;
+				const labels = expanded ? ["… 更多差异"] : hint ? [`预览已折叠 · ${hint}`, hint] : ["预览已折叠"];
 				const label = labels.find((text) => visibleWidth(text) <= safeWidth) ?? truncatePlainText(labels[0]!, safeWidth);
 				output.push(theme.fg(expanded ? "warning" : "muted", label));
 			}

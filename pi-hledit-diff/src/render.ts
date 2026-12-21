@@ -1,4 +1,4 @@
-import { type AgentToolResult, type ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, KeybindingHints, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, hyperlink, stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -22,6 +22,7 @@ export type RenderTheme = HleditRenderTheme;
 type RenderResult = AgentToolResult<TextResult["details"]>;
 
 type ToolRenderContextLike = {
+	keyText?: KeybindingHints["keyText"];
 	args?: unknown;
 	isError?: boolean;
 	cwd?: string;
@@ -485,9 +486,10 @@ export function renderFileChangesResult(
 	theme: RenderTheme,
 	context: ToolRenderContextLike,
 ): RenderComponent {
+	const expandKey = options.expanded ? undefined : context.keyText?.("app.tools.expand");
 	return reuseComponent(
 		context.lastComponent,
-		["apply", result.content, result.details, options.expanded, Boolean(options.isPartial), Boolean(context.isError), pathFromContext(context), theme],
+		["apply", result.content, result.details, options.expanded, Boolean(options.isPartial), Boolean(context.isError), pathFromContext(context), theme, expandKey],
 		() => {
 			if (options.isPartial) {
 		return component((width) => [theme.fg("warning", truncatePlainText("正在应用锚点修改…", width, ""))]);
@@ -513,7 +515,7 @@ export function renderFileChangesResult(
 	const summaryStats: DiffSummaryStats | undefined = changePreview && (changePreview.truncated || !hasPreviewChange) && added !== undefined && deleted !== undefined
 		? { added, removed: deleted, completeHunks: false }
 		: undefined;
-	const diffComponent = changePreview ? renderStandaloneDiff(changePreview, path, options.expanded, theme, summaryStats) : undefined;
+	const diffComponent = changePreview ? renderStandaloneDiff(changePreview, path, options.expanded, theme, summaryStats, expandKey) : undefined;
 	const changeBodyComponent = diffComponent ?? component((width) => {
 		if (width === 0) return [];
 		return [successfulChangeSummary(result, theme, width)];

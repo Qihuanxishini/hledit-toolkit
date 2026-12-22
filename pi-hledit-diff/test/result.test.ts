@@ -8,7 +8,6 @@ import {
     isFailedHleditResult,
     parseRunObject,
     rejectedToolResult,
-    unavailableToolResult,
 } from "../src/result.ts";
 
 const REVISION = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
@@ -731,7 +730,12 @@ test("failure result constructors preserve disposition and structured errors", (
 		},
 	});
 	assert.equal(isFailedHleditResult(rejected.details), true);
-	assert.deepEqual(unavailableToolResult("CLI 不可用").details, { disposition: "unavailable" });
+	const unavailable = readAnchorsResult(
+		{ stdout: "", stderr: "CLI 不可用", exitCode: 1 },
+		{ path: "src/a.ts", offset: 1, limit: 20 },
+	);
+	assert.equal(unavailable.content[0]?.text, "CLI 不可用");
+	assert.deepEqual(unavailable.details, { disposition: "unavailable", path: "src/a.ts" });
 });
 
 

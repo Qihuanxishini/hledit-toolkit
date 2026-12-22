@@ -47,11 +47,11 @@ pi-hledit-diff/
 
 参数由宿主和插件在本地验证，不要求额外模型/provider 配置。CLI 健康且没有其他 read/edit 覆盖时，在 `session_start` 动态注册；所有扩展加载结束后依据 `sourceInfo` 检查冲突，Hash 与 Snow 等后端必须互斥。`getAllTools()` 中缺失的工具可能被 `--tools` / `--exclude-tools` 过滤，不视为其他覆盖；只读会话仍可读取和建立 proof，不启用被过滤的 edit。激活状态由宿主管理，不在 agent turn 或分支恢复时强制启用工具。启动失败不替换原工具；接管后失败保持 fail-closed，不暗中恢复普通 edit。`/hledit-status` 重新检查后可启用宿主允许的锚点工具。`session_start`（包括切换、分叉和 reload）与 `session_tree` 恢复当前分支证据。
 
-宿主开发验证基线为 Pi 1.10.0。`read` 的模型直调建立证据；嵌套调用通过 `parentToolCallId` 识别并委托原生读取，不建立 proof，因为宿主不会持久化嵌套完整结果。其余三个工具为 `model-only`。读取 annotations 声明本地只读，edit 声明破坏性写入；权限仍由宿主及权限扩展决定。旧专用工具只识别历史结构化结果，不注册可调用别名；通用 read/edit 历史必须具有本插件 evidenceVersion 才能重放。
+宿主开发验证基线为 Pi 1.11.0；peer 依赖保持 `>=1.10.0`，因此保留 Pi 1.10 兼容路径（见下节路径归一化）。`read` 的模型直调建立证据；嵌套调用通过 `parentToolCallId` 识别并委托原生读取，不建立 proof，因为宿主不会持久化嵌套完整结果。其余三个工具为 `model-only`。读取 annotations 声明本地只读，edit 声明破坏性写入；权限仍由宿主及权限扩展决定。旧专用工具只识别历史结构化结果，不注册可调用别名；通用 read/edit 历史必须具有本插件 evidenceVersion 才能重放。
 
 公开 schema、description 和 promptGuidelines 保留操作边界、字段语义、proof 与失败恢复约束，不重复展开相同规则。静态工具字符数只作规模检查，token 收益必须按真实完整任务链计量。
 
-用户路径在 CLI 入口经 `normalizeToolPath` 处理一次：展开 `~` / `~/`（Windows 也支持 `~\`）、去除一个 `@`、解析 file URL 并转换 MSYS 盘符路径；与宿主一致，含反斜杠的混合路径不做 MSYS 转换。已归一化目标直接传入读取事务与补读，canonical queue 和 evidencePath 从同一目标派生，不重复解释字面 `@` 或 URL 解码后的 Unicode 空白。委托 Pi 原生 read 时仍传用户原始 path；图片直接与嵌套读取都从 `pi.getSettings()` 获取当前 `images.autoResize`，交由原生工具处理。
+用户路径在 CLI 入口经 `normalizeToolPath` 处理一次：展开 `~` / `~/`（Windows 也支持 `~\`）、解析 file URL 并转换 MSYS 盘符路径；与宿主一致，含反斜杠的混合路径不做 MSYS 转换。`@` 前缀仅在 Pi 1.10（`VERSION` 以 `1.10.` 开头）剥离一个，同时把 Unicode 空白替换为普通空格，字面 `@target.txt` 写作 `@@target.txt`；Pi 1.11 起不剥离 `@`，按输入原样使用。1.11 带 `cwd` 时按宿主 `readCandidates` 顺序选取第一个存在的拼法：`variants` 依次为原样、AM/PM 前换 U+202F 窄空格、NFD 分解、弯引号、NFD 分解加弯引号；`forms` 先列原样的 `variants`，再列把 Unicode 空白替换为普通空格后的同一组 `variants`，file URL 对解码后的每段文件名逐段做同样变换再写回 URL；去重后依次试查，全部不存在则用输入原样路径。已归一化目标直接传入读取事务与补读，canonical queue 和 evidencePath 从同一目标派生，不再二次处理 `@` 前缀或 URL 解码后的 Unicode 空白。委托 Pi 原生 read 时仍传用户原始 path；图片直接与嵌套读取都从 `pi.getSettings()` 获取当前 `images.autoResize`，交由原生工具处理。
 
 read/search 不注册 `prepareArguments`。参数由宿主 `validateToolArguments` 依次执行可选 null 归一化、`Value.Convert` 和 schema 校验；整数转换可能接受数字字符串并截断小数，因此范围约束作用于转换后的值，不承诺拒绝所有原始非整数输入。插件不额外引入严格数值策略。apply 使用单一 `changes` 数组，各项统一必填 `action`、`anchors`、`lines`；普通字符串数组用长度表达单锚点或首尾区间，不依赖可选字段、Union、`anyOf`、`oneOf` 或受约束采样。`prepareFileChangeArguments` 在宿主转换前诊断项字段、锚点数组长度、元素原始字符串类型及完整 token 格式、文本类型与 `changes` 总数；最多汇总 8 条独立字段问题，存在更多问题时明确提示省略，不补值、删字段或改写操作。`changes` 缺失或为 null 必须拒绝；path/proof 与顶层额外字段仍由宿主 schema 拒绝，decoder 复用同一诊断并保留文本拆分与聚合限制。
 

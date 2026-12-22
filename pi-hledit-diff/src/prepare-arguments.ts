@@ -1,4 +1,5 @@
 import { anchorTokenLine } from "./anchor.ts";
+import { isRecord } from "./result.ts";
 import {
 	CHANGE_ACTIONS,
 	MAX_FILE_CHANGE_COUNT,
@@ -15,10 +16,6 @@ export type FileChangeInputDecoding =
 	| { error: string };
 
 type FileChangeDecodeInput = Omit<FileChangeInput, "proof_id"> & { proof_id?: string };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 const CHANGE_FIELDS = ["action", "anchors", "lines"];
 const MAX_INPUT_DIAGNOSTICS = 8;

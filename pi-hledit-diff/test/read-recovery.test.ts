@@ -10,6 +10,11 @@ import { recoverMissingReadProof } from "../src/read-recovery.ts";
 import { readAnchorsResult } from "../src/read-result.ts";
 import type { TextResult } from "../src/result.ts";
 
+// [喵喵喵]: 用公开 hasAnchor 逐个探测候选锚点，等价还原 store 当前持有的锚点集合。
+function retainedAnchors(store: ReadEvidenceStore, path: string, candidates: readonly string[]): Set<string> {
+	return new Set(candidates.filter((anchor) => store.hasAnchor(path, anchor)));
+}
+
 for (const knownLines of [9977, 9978]) {
 	test(`recovery records each page once and replays the same capacity decision (${knownLines} cached lines)`, async () => {
 		const cwd = process.cwd();
@@ -64,8 +69,10 @@ for (const knownLines of [9977, 9978]) {
 				type: "message", message: { role: "toolResult", ...entry },
 			})) },
 		} as never);
-		assert.deepEqual(live.anchorTokens(path), replayed.anchorTokens(path));
-		assert.equal(live.anchorTokens(path).size, knownLines === 9977 ? totalLines : 2);
+		const candidates = Array.from({ length: totalLines }, (_, index) => row(index + 1).anchor);
+		const liveAnchors = retainedAnchors(live, path, candidates);
+		assert.deepEqual(liveAnchors, retainedAnchors(replayed, path, candidates));
+		assert.equal(liveAnchors.size, knownLines === 9977 ? totalLines : 2);
 		assert.ok("proof" in live.selectProof(path, [{ operation: "replace", start_anchor: row(knownLines + 1).anchor, end_anchor: row(totalLines).anchor, lines: [] }], recovered.details.proofId));
 		for (const line of [1, knownLines + 1, totalLines]) {
 			const changes = [{ operation: "replace" as const, start_anchor: row(line).anchor, end_anchor: row(line).anchor, lines: [] }];
@@ -114,7 +121,8 @@ for (const scenario of ["nearby", "budget", "changed-before", "changed-between"]
 			{ type: "message", message: { role: "toolResult", toolName: HLEDIT_READ_ANCHORS_TOOL, details: initial.details } },
 			{ type: "message", message: { role: "toolResult", toolName: HLEDIT_APPLY_FILE_CHANGES_TOOL, details: recovered.details } },
 		] } } as never);
-		assert.deepEqual(live.anchorTokens(path), replay.anchorTokens(path));
+		const candidates = Array.from({ length: 503 }, (_, index) => row(index + 1).anchor);
+		assert.deepEqual(retainedAnchors(live, path, candidates), retainedAnchors(replay, path, candidates));
 		assert.equal(live.getProofId(path), replay.getProofId(path));
 		if (scenario === "nearby") {
 			assert.equal(calls, 1);

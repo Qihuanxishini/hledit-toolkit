@@ -19,7 +19,7 @@ Hash 与 Snow 等其他 read/edit 覆盖后端互斥，必须只启用一套。�
 
 编辑语义：
 
-- 工具统一展开 `~`、`~/` 主目录路径（Windows 同时支持 `~\`），并处理 `@` 前缀、file URL 和 Windows MSYS 盘符路径。每次工具输入只归一化一次；字面 `@target.txt` 使用 `@@target.txt`，file URL 解码后的 Unicode 空白保留。原生读取委托保留原始输入，图片缩放遵守当前 `images.autoResize` 设置（包括嵌套读取）。
+- 工具统一展开 `~`、`~/` 主目录路径（Windows 同时支持 `~\`），并处理 file URL 和 Windows MSYS 盘符路径。每次工具输入只归一化一次；`@` 前缀仅 Pi 1.10 剥离一个（字面 `@target.txt` 写作 `@@target.txt`），Pi 1.11 起按输入原样使用、无需 `@@`；file URL 解码后的 Unicode 空白保留。原生读取委托保留原始输入，图片缩放遵守当前 `images.autoResize` 设置（包括嵌套读取）。
 - 编辑现有非空文本前，使用 `read`、`read_windows` 或 `hledit_search_anchors` 完整读取会被消费的原始行；不为已读的完整范围再取一次锚点。`write` 只用于新文件、空文件或读取工具报告 source-line truncation 的例外场景。
 - 规范锚点是 `LN#[A-Za-z0-9_-]{3}` token。公开 change 只复制范围首尾或 insert 依附行；区间内部 proof 由插件从 evidence 注入。apply 使用严格输入，不剥离带源码后缀的 anchor，也不迁移旧字段或包装形状。
 - 公开修改协议由单一有序数组 `changes` 表达，每项统一必填 `action`（`replace`、`insert_before`、`insert_after`）、`anchors` 和 `lines`。单行替换/删除推荐一个 token，也接受相同双端点；两个端点表示替换/删除的首尾闭区间。插入必须只有一个锚点且文本非空。`replace` 使用 `lines: ""` 表示删除，不接受缺省文本。普通 JSON Schema 无需可选字段或 anyOf 对象联合，不要求额外模型/provider 模式；不接受旧 `anchor/end_anchor` 字段。

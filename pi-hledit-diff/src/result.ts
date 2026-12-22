@@ -111,7 +111,6 @@ export type HleditErrorMetadata = {
 	staleAnchors?: HleditStaleAnchor[];
 	currentAnchors?: BatchAnchorContext;
 	currentRevision?: string;
-	renamedAnchors?: Array<{ requested: string; current: string }>;
 };
 
 export type HleditDetails = Record<string, unknown> & {
@@ -174,13 +173,6 @@ export function attachEvidencePath(result: TextResult, normalizedPath: string, e
 	return {
 		...result,
 		details: { ...result.details, path: normalizedPath, evidencePath },
-	};
-}
-
-export function unavailableToolResult(text: string): TextResult {
-	return {
-		content: [{ type: "text", text }],
-		details: { disposition: "unavailable" },
 	};
 }
 

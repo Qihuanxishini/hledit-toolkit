@@ -492,10 +492,6 @@ export class ReadEvidenceStore {
 		const line = lineFromAnchor(anchor);
 		return line !== undefined && this.state.get(path)?.current.lines.get(line)?.anchor === anchor;
 	}
-	anchorTokens(path: string): ReadonlySet<string> {
-		return new Set([...(this.state.get(path)?.current.lines.values() ?? [])].map((line) => line.anchor));
-	}
-
 	selectProof(path: string, changes: FileChangeParams["changes"], proofId?: string): ReadProofSelection {
 		const file = this.state.get(path);
 		const fail = (code: ReadProofFailure["code"], message: string): ReadProofSelection => ({ failure: { code, message, reportedMissingLines: [] } });

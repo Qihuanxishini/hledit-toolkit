@@ -15,7 +15,7 @@ import { normalizeToolPath } from "./read-args.ts";
 import { parseUpdatedAnchorSpans, type BatchAnchorContext } from "./post-edit-context.ts";
 import { createHighlightedTextCache, escapeTerminalControls } from "./syntax-highlight.ts";
 import { renderTextSpans, truncatePlainText, type TextSpan } from "./render-text.ts";
-import type { HleditErrorMetadata, HleditReadLine, HleditToolKind, TextResult } from "./result.ts";
+import { isRecord, type HleditErrorMetadata, type HleditReadLine, type HleditToolKind, type TextResult } from "./result.ts";
 
 export type RenderComponent = HleditRenderComponent;
 export type RenderTheme = HleditRenderTheme;
@@ -61,10 +61,6 @@ type AnchoredSourceLine = {
 	anchor: string;
 	content: string;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function formatLineRange(first: number | undefined, last: number | undefined): string | undefined {
 	if (first === undefined && last === undefined) return undefined;

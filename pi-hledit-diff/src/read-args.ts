@@ -41,20 +41,48 @@ export type NormalizedSearchRequest = {
 	literal?: boolean;
 };
 
+const narrowNoBreakSpace = "\u202f";
+
+// [喵喵喵]: 与宿主 1.11 readCandidates 同一拼法顺序；file:// URL 逐段变换再写回 URL，避免解码后的分隔符改变路径。
+function variants(value: string): string[] {
+	const decomposed = value.normalize("NFD");
+	return [value, value.replace(/ (AM|PM)\./gi, `${narrowNoBreakSpace}$1.`), decomposed, value.replace(/'/g, "’"), decomposed.replace(/'/g, "’")];
+}
+
+function forms(value: string): string[] {
+	return [...variants(value), ...variants(value.replace(spaces, " "))];
+}
+
+function urlForms(href: string): string[] {
+	let url: URL;
+	let names: string[][];
+	try {
+		url = new URL(href);
+		names = url.pathname.split("/").map((name) => forms(decodeURIComponent(name)));
+	} catch {
+		return [];
+	}
+	const changed = new Set<string>();
+	for (let form = 1; form < names[0]!.length; form++) {
+		if (names.every((name) => name[form] === name[0])) continue;
+		const varied = new URL(url);
+		varied.pathname = names.map((name) => encodeURIComponent(name[form]!).replace(/%3A/gi, ":")).join("/");
+		changed.add(varied.href);
+	}
+	return [...changed];
+}
+
+function spellings(path: string): string[] {
+	return path.startsWith("file://") ? [path, ...urlForms(path)] : forms(path);
+}
+
 export function normalizeToolPath(path: string, cwd?: string): string {
 	if (legacy) return expandToolPath(path.replace(spaces, " ").replace(/^@/, ""));
 	const written = expandToolPath(path);
 	if (!cwd) return written;
 	// [喵喵喵]: 仅在事务入口按宿主顺序选取已有拼法；证据、CLI 和自动补读复用选中的路径。
-	const url = path.startsWith("file://");
-	const name = url ? written : path;
 	const candidates = new Set<string>();
-	for (const value of new Set([name, name.replace(spaces, " ")])) {
-		const nfd = value.normalize("NFD");
-		for (const form of [value, value.replace(/ (AM|PM)\./gi, "\u202f$1."), nfd, value.replace(/'/g, "’"), nfd.replace(/'/g, "’")]) {
-			candidates.add(url ? form : expandToolPath(form));
-		}
-	}
+	for (const spelling of spellings(path)) candidates.add(expandToolPath(spelling));
 	if (candidates.size === 1) return written;
 	for (const candidate of candidates) {
 		try { lstatSync(resolve(cwd, candidate)); return candidate; }

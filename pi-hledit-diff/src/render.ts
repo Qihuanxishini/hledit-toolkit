@@ -221,7 +221,7 @@ function renderCompactReadResult(
 ): RenderComponent {
 	const { read, windowsRead } = result.details;
 	const args = isRecord(context.args) ? context.args : {};
-	const path = pathFromContext(context) ?? result.details.path ?? read?.path ?? windowsRead?.path;
+	const path = result.details.path ?? read?.path ?? windowsRead?.path ?? pathFromContext(context);
 	const pattern = read?.requested.pattern ?? (typeof args.pattern === "string" ? args.pattern : undefined);
 	const headingContext = { ...context, isPartial: options.isPartial, expanded: options.expanded };
 	if (result.details.disposition !== "succeeded" || context.isError) {
@@ -498,7 +498,7 @@ export function renderFileChangesResult(
 		return renderApplyFailure(result, options.expanded, theme);
 	}
 
-	const path = pathFromContext(context);
+	const path = (typeof result.details.path === "string" ? result.details.path : undefined) ?? pathFromContext(context);
 	const diffWarning = typeof result.details.previewError === "string" ? result.details.previewError : undefined;
 	let parsedDetails = applyParsedDetailsCache.get(result.details);
 	if (!parsedDetails) {

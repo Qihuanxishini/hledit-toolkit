@@ -46,7 +46,7 @@ export function createAnchoredReadTool(cwd: string, evidence: ReadEvidenceStore,
 			const nativeResult = result as Awaited<ReturnType<typeof native.execute>>;
 			const hasImage = result.content.some((block) => block.type === "image") || nativeResult.details?.imageUnsupportedByModel;
 			output.addChild(renderReadHeading({
-				path: normalizeToolPath(context.args.path),
+				path: isRecord(result.details) && typeof result.details.path === "string" ? result.details.path : normalizeToolPath(context.args.path),
 				summary: hasImage ? undefined : emptyFile ? "空文件" : "只读文本",
 			}, theme, { ...context, expanded: options.expanded }));
 			if (!emptyFile) output.addChild(native.renderResult!(nativeResult, options, theme, nativeContext));
@@ -56,7 +56,7 @@ export function createAnchoredReadTool(cwd: string, evidence: ReadEvidenceStore,
 			// [喵喵喵]: 嵌套结果不会进入 transcript；保持原生 structuredContent，且绝不据此登记 proof。
 			if (nestedCalls.has(id)) return executeNative(id, input, signal, onUpdate, ctx);
 			if (!ready()) throw new Error("Hash editing is unavailable. Run /hledit-status; read cannot create proof until it recovers.");
-			const path = normalizeToolPath(input.path);
+			const path = normalizeToolPath(input.path, ctx.cwd);
 			const evidencePath = await resolveReadEvidencePath(ctx.cwd, path);
 			const delegate = async (note?: string): Promise<AgentToolResult<ReadDetails>> => withFileMutationQueue(evidencePath, async () => {
 				const result = await executeNative(id, input, signal, onUpdate, ctx);

@@ -13,7 +13,7 @@ type HighlightedText = {
 function resolveLanguage(path: string | undefined): string | undefined {
 	if (!path) return undefined;
 	try {
-		return getLanguageFromPath(path.replace(/^@/, ""));
+		return getLanguageFromPath(path);
 	} catch {
 		return undefined;
 	}

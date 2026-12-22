@@ -39,7 +39,7 @@ export async function runApplyTransaction(
 	signal: AbortSignal | undefined,
 	evidence: ReadEvidenceStore,
 ): Promise<TextResult> {
-	const path = normalizeToolPath(params.path);
+	const path = normalizeToolPath(params.path, cwd);
 	const evidencePath = await resolveReadEvidencePath(cwd, path);
 	const normalizedParams = { ...params, path };
 	if (!normalizedParams.proof_id) {

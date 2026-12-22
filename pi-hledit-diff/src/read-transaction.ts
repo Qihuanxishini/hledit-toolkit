@@ -25,7 +25,7 @@ export async function runReadAnchorsTransaction(
 	run: HleditReadRunner,
 	toolName: string = HLEDIT_READ_ANCHORS_TOOL,
 ): Promise<TextResult> {
-	const request = normalizeWindowsRequest(params);
+	const request = normalizeWindowsRequest(params, cwd);
 	if (!request) return rejectedToolResult(
 		`Use windows: [{ ${formatReadWindow({ offset: 1, limit: DEFAULT_READ_LIMIT })} }] with 1-${MAX_READ_WINDOWS} ranges; offsets and limits must be positive safe integers, with limit at most ${MAX_READ_LIMIT}.`,
 		{ code: "invalid", message: "Invalid read windows." },
@@ -63,7 +63,7 @@ export async function runSearchAnchorsTransaction(
 	evidence: ReadEvidenceStore,
 	run: HleditReadRunner,
 ): Promise<TextResult> {
-	const request = normalizeSearchRequest(params);
+	const request = normalizeSearchRequest(params, cwd);
 	const evidencePath = await resolveReadEvidencePath(cwd, request.path);
 	return withFileMutationQueue(evidencePath, async () => {
 		const result = readAnchorsResult(await run(buildSearchArgs(request), undefined, cwd, signal), request);

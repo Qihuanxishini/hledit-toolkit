@@ -36,7 +36,7 @@ test("buildSearchArgs supports literal matching, context, and ignore_case", () =
 
 test("normalizeSearchRequest preserves the exact requested search contract", () => {
 	assert.deepEqual(normalizeSearchRequest({ path: "@src/a.ts", pattern: "token", offset: 10, limit: MAX_READ_LIMIT + 10, context: 0 }), {
-		path: "src/a.ts",
+		path: "@src/a.ts",
 		offset: 10,
 		limit: MAX_READ_LIMIT,
 		pattern: "token",
@@ -44,8 +44,8 @@ test("normalizeSearchRequest preserves the exact requested search contract", () 
 	});
 });
 
-test("normalizeToolPath strips @ prefix", () => {
-	assert.equal(normalizeToolPath("@src/a.ts"), "src/a.ts");
+test("normalizeToolPath keeps literal @ and Unicode spaces", () => {
+	assert.equal(normalizeToolPath("@src/a　b.ts"), "@src/a　b.ts");
 });
 
 test("normalizeToolPath converts msys drive paths on Windows", () => {
@@ -62,7 +62,7 @@ test("normalizeToolPath expands home paths without expanding named users", () =>
 	assert.equal(normalizeToolPath("~"), homedir());
 	assert.equal(normalizeToolPath("~/"), join(homedir(), ""));
 	assert.equal(normalizeToolPath("~/.pi/settings.json"), join(homedir(), ".pi/settings.json"));
-	assert.equal(normalizeToolPath("@~/.pi/settings.json"), join(homedir(), ".pi/settings.json"));
+	assert.equal(normalizeToolPath("@~/.pi/settings.json"), "@~/.pi/settings.json");
 	assert.equal(normalizeSearchRequest({ path: "~/search.txt", pattern: "token" }).path, join(homedir(), "search.txt"));
 	assert.equal(normalizeToolPath("~other/file.txt"), "~other/file.txt");
 	assert.equal(normalizeToolPath("src/~/file.txt"), "src/~/file.txt");

@@ -35,9 +35,9 @@ function parseWindows(value: unknown): ReadWindow[] | undefined {
 	return windows;
 }
 
-export function normalizeWindowsRequest(params: ReadAnchorsParams): WindowsRequest | undefined {
+export function normalizeWindowsRequest(params: ReadAnchorsParams, cwd?: string): WindowsRequest | undefined {
 	const windows = parseWindows(params.windows);
-	return windows ? { path: normalizeToolPath(params.path), windows } : undefined;
+	return windows ? { path: normalizeToolPath(params.path, cwd), windows } : undefined;
 }
 
 // [喵喵喵]: 与 CLI 的物理合并规则相同；原始序号只用于对应请求，不复制重叠正文。

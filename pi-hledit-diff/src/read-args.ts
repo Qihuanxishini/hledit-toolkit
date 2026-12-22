@@ -1,6 +1,12 @@
+import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { VERSION } from "@earendil-works/pi-coding-agent";
+
+const legacy = VERSION.startsWith("1.10.");
+const spaces = /[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g;
+
 export const DEFAULT_READ_LIMIT = 2000;
 export const DEFAULT_SEARCH_LIMIT = 100;
 export const MAX_READ_LIMIT = 2000;
@@ -35,8 +41,29 @@ export type NormalizedSearchRequest = {
 	literal?: boolean;
 };
 
-export function normalizeToolPath(path: string): string {
-	const cleaned = path.replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ").replace(/^@/, "");
+export function normalizeToolPath(path: string, cwd?: string): string {
+	if (legacy) return expandToolPath(path.replace(spaces, " ").replace(/^@/, ""));
+	const written = expandToolPath(path);
+	if (!cwd) return written;
+	// [喵喵喵]: 仅在事务入口按宿主顺序选取已有拼法；证据、CLI 和自动补读复用选中的路径。
+	const url = path.startsWith("file://");
+	const name = url ? written : path;
+	const candidates = new Set<string>();
+	for (const value of new Set([name, name.replace(spaces, " ")])) {
+		const nfd = value.normalize("NFD");
+		for (const form of [value, value.replace(/ (AM|PM)\./gi, "\u202f$1."), nfd, value.replace(/'/g, "’"), nfd.replace(/'/g, "’")]) {
+			candidates.add(url ? form : expandToolPath(form));
+		}
+	}
+	if (candidates.size === 1) return written;
+	for (const candidate of candidates) {
+		try { lstatSync(resolve(cwd, candidate)); return candidate; }
+		catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return candidate; }
+	}
+	return written;
+}
+
+function expandToolPath(cleaned: string): string {
 	if (cleaned.startsWith("file://")) return fileURLToPath(cleaned);
 	if (cleaned === "~") return homedir();
 	if (cleaned.startsWith("~/") || (process.platform === "win32" && cleaned.startsWith("~\\"))) {
@@ -62,10 +89,10 @@ function toBoundedLimit(v: number | undefined, fallback: number, maximum: number
 	return limit === undefined ? fallback : Math.min(limit, maximum);
 }
 
-export function normalizeSearchRequest(params: SearchArgsParams): NormalizedSearchRequest {
+export function normalizeSearchRequest(params: SearchArgsParams, cwd?: string): NormalizedSearchRequest {
 	const context = toNonNegativeInteger(params.context);
 	return {
-		path: normalizeToolPath(params.path),
+		path: normalizeToolPath(params.path, cwd),
 		pattern: params.pattern,
 		offset: toPositiveInteger(params.offset) ?? 1,
 		limit: toBoundedLimit(params.limit, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT),
@@ -108,8 +135,8 @@ export function formatReadWindow(window: Pick<NormalizedReadRequest, "offset" | 
 }
 
 export function formatReadCall(path: string, window: Pick<NormalizedReadRequest, "offset" | "limit">): string {
-	// [喵喵喵]: 回包路径已归一化；重新作为工具输入时必须保护字面 @ 和 URL 解码后的空白。
-	const inputPath = /[\u00a0\u2000-\u200a\u202f\u205f\u3000]/.test(path)
+	// [喵喵喵]: 只有 1.10 重新作为工具输入时需要保护字面 @ 和 Unicode 空白。
+	const inputPath = !legacy ? path : /[\u00a0\u2000-\u200a\u202f\u205f\u3000]/.test(path)
 		? pathToFileURL(path).href
 		: path.startsWith("@") ? `@${path}` : path;
 	return `read({ path: ${JSON.stringify(inputPath)}, ${formatReadWindow(window)} })`;

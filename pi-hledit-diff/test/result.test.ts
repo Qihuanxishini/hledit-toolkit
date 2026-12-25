@@ -426,7 +426,7 @@ test("applyFileChangesResult identifies both conflicting changes without request
 	assert.equal(result.details.disposition, "rejected");
 	assert.match(result.content[0]?.text ?? "", /Failed item: changes\[1\]/);
 	assert.equal(result.details.error?.rawMessage, rawMessage);
-	assert.match(result.details.error?.message ?? "", /^changes\[1\] and changes\[0\] conflict/);
+	assert.match(result.details.error?.message ?? "", /^changes\[1\] and changes\[0\] conflict \(insert_after 3#AAC vs replace 2#AAA through 4#AAB\)/);
 	assert.match(result.content[0]?.text ?? "", /Merge them or make them non-overlapping; rereading cannot resolve this conflict/);
 	assert.doesNotMatch(result.content[0]?.text ?? "", /call read/i);
 });

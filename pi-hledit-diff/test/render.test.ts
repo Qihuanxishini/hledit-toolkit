@@ -382,6 +382,12 @@ for (const text of ["x".repeat(30_000), "字🙂e\u0301".repeat(2_000)]) {
 			assert.ok(expanded.length > 16);
 			assert.equal(expanded.filter((line) => line.includes(" │ ")).map((line) => line.slice(line.indexOf(" │ ") + 3)).join(""), text + (multiWindow ? "tail" : ""));
 			assert.equal(JSON.stringify(result), snapshot);
+			if (result.details.windowsRead) {
+				result.details.windowsRead.requested.push({ offset: 4, limit: 1 });
+				const skipped = renderReadAnchorsResult(result, options(), theme, {});
+				assert.equal(skipped.render(18)[1], "跳过越界窗口 3");
+				assert.match(skipped.render(100)[0]!, /跳过越界窗口 3/);
+			}
 		});
 	}
 }

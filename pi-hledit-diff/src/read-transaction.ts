@@ -45,7 +45,7 @@ export async function runResolvedReadTransaction(
 ): Promise<TextResult> {
 	const { evidencePath } = request;
 	return withFileMutationQueue(evidencePath, async () => {
-		// [喵喵喵]: 单窗口保留分页证据；多窗口必须在同一 Snapshot 内完整取证，不能循环读取。
+		// [喵喵喵]: 多窗口仍使用同一份 96 KiB 快照；由合并后的物理段数决定能否分页取证。
 		const single = request.windows.length === 1 ? { path: request.path, ...request.windows[0]! } : undefined;
 		const result = single
 			? readAnchorsResult(await run(buildReadArgs(single), undefined, cwd, signal), single)

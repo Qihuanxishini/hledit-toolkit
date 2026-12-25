@@ -92,8 +92,20 @@ test("bundled read-range emits structured range metadata", async (t) => {
 	assert.equal(parsed.nextOffset, 3);
 });
 
+test("bundled read-windows rejects malformed windows even alongside a valid range", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-hledit-invalid-windows-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	await writeFile(join(directory, "target.txt"), "one\n");
+	for (const invalid of [{ offset: 0, limit: 1 }, { offset: 2, limit: 0 }, { offset: 2, limit: 2001 }]) {
+		const input = JSON.stringify({ windows: [{ offset: 1, limit: 1 }, invalid] });
+		const run = await runHledit(["read-windows", "--", "target.txt"], input, directory, undefined);
+		assert.equal(run.exitCode, 0);
+		assert.equal(JSON.parse(run.stdout).error, "invalid", input);
+	}
+});
+
 test("bundled search classifies nested wildcards without exponential work", async (t) => {
-	const directory = await mkdtemp(join(process.cwd(), ".pattern-test-"));
+	const directory = await mkdtemp(join(tmpdir(), ".pattern-test-"));
 	t.after(() => rm(directory, { recursive: true, force: true }));
 	const target = join(directory, "target.txt");
 	await writeFile(target, "required\n", "utf8");

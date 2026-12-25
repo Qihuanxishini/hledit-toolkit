@@ -120,7 +120,8 @@ export async function recoverMissingReadProof(request: ReadProofRecoveryRequest)
 			}
 			const message = "The targeted recovery read failed before edit proof could be established.";
 			return recoveryResult("proof_recovery_read_failed", message,
-				[`${message} Resolve the read error below before resubmitting.`, readResult.content[0]?.text ?? "", remainingInstruction()],
+				[`${message} Resolve the read error below before resubmitting.`, readResult.content[0]?.text ?? "",
+					readResult.details.error?.ioKind === "not_found" ? "Relocate the target and obtain fresh anchors before editing." : remainingInstruction()],
 				"resolve_read_error", {
 					recoveryReadError: {
 						...readResult.details,
@@ -182,6 +183,6 @@ export async function recoverMissingReadProof(request: ReadProofRecoveryRequest)
 		], "reduce_batch");
 	}
 	return recoveryResult(failure.code, failure.message, [
-		`The batch recovery plan was read and recorded in ${reads.length} page(s). Review the displayed source and reconfirm the intended target locations before choosing current endpoint anchors, then explicitly resubmit the batch using the proof_id above. The batch has not been executed.`,
+		`The batch recovery plan was read and recorded in ${reads.length} page(s). No need to reread those lines. Review the displayed source, confirm the intended targets, then explicitly resubmit the batch with current anchors and the proof_id above. The batch has not been executed.`,
 	], "review_and_retry");
 }

@@ -5,13 +5,13 @@
 ## 读取与编辑入口
 
 - `read({path, offset?, limit?})`：保留日常原生参数；模型直调支持的文本时同时返回源码、逐行 `LN#HASH` 和 `proof_id`。无需先读正文再取锚点。
-- `read_windows({path, windows})`：同文件 1–8 段不相邻范围，在一次 CLI Snapshot 中取得共享 proof；不接受顶层 offset/limit。
+- `read_windows({path, windows})`：同文件 1–8 个范围，适合分散阅读，在一次 CLI Snapshot 中取得共享 proof；不接受顶层 offset/limit。
 - `hledit_search_anchors`：完整返回的匹配/上下文行可直接用于编辑；只补读未见过的缺口。
 - `edit({path, proof_id, changes})`：显式绑定文件及证据代，原子提交同文件非冲突修改。
 
 图片、空文件、不能建立锚点的内容保留原生只读能力，不转码、不发虚构 proof。嵌套 read 保持原生返回结构，不把未进入会话的隐藏结果登记为证据。read_windows、搜索和 edit 为 model-only。
 
-普通 read 默认从第 1 行读最多 2,000 行，单段 CLI JSON 页预算 50 KiB。多个窗口按物理位置合并重叠/相邻段，共享 2,000 行 / 96 KiB JSON 预算；全部段完整才发联合 proof。不完整多窗口应分小批重读所需范围，包括之前完成的段。
+普通 read 默认从第 1 行读最多 2,000 行，单窗口 CLI JSON 页预算 50 KiB。多窗口共享 2,000 行 / 96 KiB JSON 预算。先跳过起点越界的窗口（全部越界则报错），再按物理位置合并重叠或相邻范围。只剩一段时可分页，已返回的完整行可取证；仍有多个独立段时全部完整才发联合 proof，否则需分小批重读所需范围，包括之前完成的段。
 
 ## 不可降低的安全保证
 

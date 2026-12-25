@@ -7,6 +7,7 @@ import { HLEDIT_READ_TOOL } from "./active-tools.ts";
 import { runHledit } from "./cli.ts";
 import { DEFAULT_READ_LIMIT, MAX_READ_LIMIT, normalizeToolPath } from "./read-args.ts";
 import { ReadEvidenceStore, resolveReadEvidencePath } from "./read-evidence.ts";
+import { nativeReadFailure } from "./read-result.ts";
 import { runResolvedReadTransaction } from "./read-transaction.ts";
 import { renderReadAnchorsResult, renderReadCall, renderReadHeading } from "./render.ts";
 import { isRecord, shouldMarkHleditResultAsError, type HleditDetails, type TextResult } from "./result.ts";
@@ -59,7 +60,15 @@ export function createAnchoredReadTool(cwd: string, evidence: ReadEvidenceStore,
 			const path = normalizeToolPath(input.path, ctx.cwd);
 			const evidencePath = await resolveReadEvidencePath(ctx.cwd, path);
 			const delegate = async (note?: string): Promise<AgentToolResult<ReadDetails>> => withFileMutationQueue(evidencePath, async () => {
-				const result = await executeNative(id, input, signal, onUpdate, ctx);
+				let result: Awaited<ReturnType<typeof executeNative>>;
+				try {
+					result = await executeNative(id, input, signal, onUpdate, ctx);
+				} catch (cause) {
+					signal?.throwIfAborted();
+					const failure = nativeReadFailure(path, cause);
+					if (!failure) throw cause;
+					return { ...failure, isError: true, structuredContent: failure.content[0]!.text };
+				}
 				const details = { ...result.details, disposition: "succeeded" as const, path, evidencePath, evidenceDropped: true as const };
 				evidence.updateFromToolResult(HLEDIT_READ_TOOL, details, ctx.cwd);
 				if (!note) return { ...result, details };

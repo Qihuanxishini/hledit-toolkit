@@ -176,7 +176,7 @@ test("anchored editing tools stay active regardless of current read evidence", a
 });
 
 test("status resynchronizes tools and restores branch evidence only after recovery", async (t) => {
-	const directory = await mkdtemp(join(process.cwd(), ".status-test-"));
+	const directory = await mkdtemp(join(tmpdir(), ".status-test-"));
 	t.after(() => rm(directory, { recursive: true, force: true }));
 	const target = join(directory, "target.txt");
 	await writeFile(target, "one\ntwo\n", "utf8");

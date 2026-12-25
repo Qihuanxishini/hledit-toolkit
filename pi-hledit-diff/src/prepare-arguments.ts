@@ -45,6 +45,8 @@ function changeInputRejection(args: unknown): string | undefined {
 
 	// [喵喵喵]: 汇总独立字段错误，避免删掉额外字段后才发现锚点格式错误；只诊断，不修参。
 	const issues: string[] = [];
+	let invalidAnchor = false;
+	let emptyInsert = false;
 	for (const [index, item] of changes.entries()) {
 		const label = `changes[${index}]`;
 		if (!isRecord(item)) {
@@ -67,7 +69,9 @@ function changeInputRejection(args: unknown): string | undefined {
 					if (typeof anchor !== "string") {
 						issues.push(`${label}.anchors[${anchorIndex}] must be a string anchor token.`);
 					} else if (anchorTokenLine(anchor) === undefined) {
-						issues.push(`${label}.anchors[${anchorIndex}] must be one complete LN#HASH token copied from read output. For a replace range, use two separate array elements [start, end], not a joined string; do not guess hashes.`);
+						const sample = anchor.length > 48 ? `${anchor.slice(0, 48)}…` : anchor;
+						issues.push(`${label}.anchors[${anchorIndex}]: invalid anchor ${JSON.stringify(sample)}.`);
+						invalidAnchor = true;
 					}
 				}
 				if (validAction && action !== "replace" && item.anchors.length !== 1) {
@@ -80,19 +84,24 @@ function changeInputRejection(args: unknown): string | undefined {
 					: `${label}.lines must be a raw text string; use \"\" to delete with replace.`);
 			} else if (validAction && action !== "replace" && item.lines.length === 0) {
 				issues.push(`${label} (${action}) requires a non-empty lines string.`);
+				emptyInsert = true;
 			}
 		}
 		if (issues.length > MAX_INPUT_DIAGNOSTICS) break;
 	}
 
-	return issues.length === 0 ? undefined : issues.slice(0, MAX_INPUT_DIAGNOSTICS).join(" ") +
-		(issues.length > MAX_INPUT_DIAGNOSTICS ? " Additional argument errors were omitted; fix these and resubmit." : "");
+	if (!issues.length) return undefined;
+	const messages = issues.slice(0, MAX_INPUT_DIAGNOSTICS);
+	if (issues.length > messages.length) messages.push("Additional argument errors were omitted; fix these and resubmit.");
+	if (invalidAnchor) messages.push("Copy each complete LN#HASH token from read output: a positive decimal line number, # and 3 hash characters (e.g. 123#AbC). Use two separate array elements [start, end] for a range; do not guess hashes.");
+	if (emptyInsert) messages.push('Use lines:"\\n" for a blank line, remove an unused change, or use replace with lines:"" to delete.');
+	return messages.join(" ");
 }
 
 // [喵喵喵]: prepareArguments 早于宿主类型转换；只诊断，不补值、删字段或改变编辑语义。
 export function prepareFileChangeArguments(args: unknown): FileChangeInput {
 	const rejection = changeInputRejection(args);
-	if (rejection) throw new Error(`${rejection} No edit was executed; fix the arguments, not the read proof.`);
+	if (rejection) throw new Error(`${rejection} No edit was executed; fix the arguments without rereading if you still have the original proof and anchors.`);
 	return args as FileChangeInput;
 }
 

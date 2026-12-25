@@ -90,7 +90,7 @@ if (-not $IsWindows) { throw 'The bundled CLI must be built on Windows x64.' }
 $oldFlags = $env:RUSTFLAGS
 Push-Location $root
 try {
-    # [喵喵喵]: 静态 CRT 保持单 exe 部署；链接器随 Rust 固定，平台库差异不伪装成跨主机可复现构建。
+    # [喵喵喵]: 静态 CRT 保持单 exe 部署；使用当前工具链随附的链接器，不保证跨主机构建结果逐字节一致。
     $env:RUSTFLAGS = '-C target-feature=+crt-static -C linker=rust-lld -C link-arg=/Brepro'
     & cargo build --release --locked --target $target --target-dir $targetDir
     if ($LASTEXITCODE -ne 0) { throw 'Rust release build failed' }

@@ -51,7 +51,7 @@ export default function piHleditDiffExtension(pi: ExtensionAPI): void {
 			label: "read_windows",
 			description: "Read 1-8 text ranges from one file snapshot with anchors and a shared proof_id. Single range: 50 KiB JSON; multiple ranges: 2000 lines/96 KiB combined.",
 			promptGuidelines: [
-				"Use read_windows for disjoint ranges of one file, not to fetch anchors after read. Only a complete multi-window result provides proof; read incomplete windows in smaller calls.",
+				"Prefer read for continuous text. Use read_windows for gaps, not to fetch anchors after read. Merged continuous pages prove complete lines; disjoint segments must all fit.",
 			],
 			parameters: HLEDIT_READ_ANCHORS_PARAMS_SCHEMA,
 			renderCall: (args, theme, context) => renderHleditCall("read_anchors", args, theme, context),

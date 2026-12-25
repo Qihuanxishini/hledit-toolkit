@@ -112,6 +112,8 @@ hledit search <file> <pattern> [--offset N] [--limit M] [--literal] [--context N
 
 `read-range` and `search` reject directories, binary files, and invalid UTF-8 with structured `directory`, `binary`, or `encoding` errors. They cap the serialized JSON page at 50 KiB.
 
+Snapshot I/O failures keep `error:"io"` and the OS diagnostic in `message`. `ioKind` is `"not_found"` or `"permission_denied"` when the OS identifies the reason, otherwise absent. This applies to `read-windows` as well.
+
 The read path owns one validated UTF-8 buffer and borrows logical lines from it without allocating whole-file line/terminator arrays. One matching pass counts all matching lines and collects bounded page candidates, including context; the page is then rendered with the exact `totalMatches` included in its JSON byte budget. No full-file match index is retained. Full-file scanning is still required for revision, line count, and match count; paging bounds response memory, not source scanning.
 
 ### 3.3 `read-windows`
@@ -122,7 +124,7 @@ hledit read-windows <file>
 
 Stdin is one strict JSON object: `{"windows":[{"offset":51,"limit":2},{"offset":90,"limit":1}]}`. There must be 1–8 windows, each with a positive 1-based `offset` and `limit` in 1–2000. Unknown/duplicate fields, coordinate overflow and requests exceeding 16 KiB are rejected. Top-level command-line offset/limit flags are not accepted.
 
-The CLI loads `Snapshot` once, sorts windows by physical position, clamps ends to EOF and merges overlapping or adjacent ranges. Each returned segment lists the original 1-based `requestedWindows` indices in ascending order. All segments share the same revision and a 2,000-row / 96 KiB serialized-JSON budget (including metadata and the final newline).
+The CLI loads `Snapshot` once, omits windows starting past EOF, sorts the others by physical position, clamps ends to EOF and merges overlapping or adjacent ranges. Each returned segment lists the original 1-based `requestedWindows` indices in ascending order. Missing indices correspond to starts beyond `totalLines`; no index is reassigned. If no window remains (including an empty file), the result is a `range` error with the first requested offset and `totalLines`. Invalid parameters are never skipped. All segments share the same revision and a 2,000-row / 96 KiB serialized-JSON budget (including metadata and the final newline).
 
 ```json
 {
@@ -139,7 +141,7 @@ The CLI loads `Snapshot` once, sorts windows by physical position, clamps ends t
 
 Segment `offset` and `limit` describe the complete merged range after EOF clamping; `lines` is its returned prefix. Segment `truncated` means missing requested lines or a `textTruncated:true` final row, not that unrelated file lines follow the window. Only incomplete segments have `nextOffset`: the first missing line, or the text-truncated row itself. Global `truncated` is the OR of all segment flags; exhausted segments remain present with empty lines and their starting `nextOffset`.
 
-An out-of-range start in any window rejects the request with the same structured `range` error as `read-range`; directory, binary and encoding errors are unchanged. The Pi extension validates all segments against the original request and records one proof only when the entire request is complete. Incomplete results are preview-only, including already completed segments; callers must reread the needed ranges in smaller complete calls. The recorded `details.windowsRead` drives the same validation during branch replay.
+The Pi extension validates all segments against the original request. If one segment remains, a byte-limited page establishes proof for complete returned lines only. Unseen lines, skipped windows and `textTruncated` rows establish no proof. If multiple disjoint segments remain, proof requires every segment to be complete; otherwise the entire response is a preview. Live publication and branch replay validate `details.windowsRead` identically. Replay still requires a successful result with an issued `proofId`, never a rejected preview.
 
 If the merged windows require more than 2,000 lines in total, the request is rejected with `{"ok":false,"error":"windows_budget_exceeded","message":"merged windows require N lines; shared limit is 2000","requestedLines":N,"maxLines":2000}` and no content is produced.
 

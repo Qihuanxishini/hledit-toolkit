@@ -12,6 +12,7 @@ import {
 } from "./diff-renderer.ts";
 import { fileChangeLineRanges } from "./file-changes.ts";
 import { normalizeToolPath } from "./read-args.ts";
+import { skippedWindows } from "./read-windows.ts";
 import { parseUpdatedAnchorSpans, type BatchAnchorContext } from "./post-edit-context.ts";
 import { createHighlightedTextCache, escapeTerminalControls } from "./syntax-highlight.ts";
 import { renderTextSpans, truncatePlainText, type TextSpan } from "./render-text.ts";
@@ -243,7 +244,11 @@ function renderCompactReadResult(
 		: formatLineRange(read!.actual.firstLine, read!.actual.lastLine);
 	const totalLines = windowsRead?.totalLines ?? read!.actual.totalLines;
 	const textTruncated = read?.textTruncated ?? lines.some((line) => line.textTruncated);
-	const notice = textTruncated ? "内容截断" : undefined;
+	const skipped = windowsRead ? skippedWindows(windowsRead) : [];
+	const notice = [
+		textTruncated ? "内容截断" : windowsRead?.truncated ? `续读 ${windowsRead.windows[0]!.nextOffset}` : undefined,
+		skipped.length ? `跳过越界窗口 ${skipped.join(",")}` : undefined,
+	].filter(Boolean).join(" · ") || undefined;
 	const summary = pattern === undefined ? totalLines === 0 ? "空文件" : `${lines.length} 行`
 		: read?.totalMatches === 0 ? "无匹配"
 		: `全文匹配 ${read!.totalMatches} 行${lines.length === 0 ? " · 本页 0" : ""}`;
@@ -343,9 +348,10 @@ function failureReason(error: HleditErrorMetadata | undefined): string | undefin
 function readFailureSummary(result: RenderResult): string {
 	const { error, recoveryReadError } = result.details;
 	const readError = error?.code === "proof_recovery_read_failed" ? recoveryReadError?.error : error;
-	if (readError?.code === "io" && /^ENOENT\b/u.test(readError.rawMessage?.trim() ?? "")) {
-		const reason = "目标不存在（ENOENT）";
-		return error?.code === "proof_recovery_read_failed" ? `补读失败：${reason}` : reason;
+	if (readError?.code === "io") {
+		const reason = readError.ioKind === "permission_denied" ? "读取权限不足"
+			: readError.ioKind === "not_found" || /^ENOENT\b/u.test(readError.rawMessage?.trim() ?? "") ? "目标不存在（ENOENT）" : undefined;
+		if (reason) return error?.code === "proof_recovery_read_failed" ? `补读失败：${reason}` : reason;
 	}
 	return failureSummary(result);
 }
@@ -365,7 +371,7 @@ function failureSummary(result: RenderResult): string {
 function renderApplyFailure(result: RenderResult, expanded: boolean, theme: RenderTheme): RenderComponent {
 	const rawLines = getText(result).split(/\r?\n/).filter(Boolean);
 	const { disposition, error, recoveredReads, proofId } = result.details;
-	const summary = failureSummary(result);
+	const summary = error?.code === "proof_recovery_read_failed" ? readFailureSummary(result) : failureSummary(result);
 	const reviewReady = disposition === "rejected" && proofId && (
 		(error?.code === "insufficient_read_proof" && recoveredReads?.length) ||
 		(error?.code === "stale" && error.currentAnchors && !error.currentAnchors.truncated && error.currentAnchors.lines.every((line) => !line.textTruncated))

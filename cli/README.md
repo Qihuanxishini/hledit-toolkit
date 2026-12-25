@@ -15,7 +15,9 @@ make build
 make check
 ```
 
-The toolchain is pinned in `rust-toolchain.toml` and dependencies in `Cargo.lock`. Make uses an explicit `TARGET` (the Rust host triple by default) and `TARGET_DIR` (`target` by default) for builds, checks, installation, and cleanup. Override these Make variables rather than Cargo's `CARGO_BUILD_TARGET` or `CARGO_TARGET_DIR`; `make install` copies the executable from that same target/output pair. Windows metadata preservation uses `windows-sys`. Read-only commands borrow lines from a single UTF-8 buffer; batch sorting and file reconstruction each run once.
+`rust-toolchain.toml` selects the `stable` channel with `rustfmt` and `clippy`. It does not pin a compiler version. `Cargo.lock` pins the dependencies.
+
+Make uses an explicit `TARGET` (the Rust host triple by default) and `TARGET_DIR` (`target` by default) for builds, checks, installation, and cleanup. Override these Make variables rather than Cargo's `CARGO_BUILD_TARGET` or `CARGO_TARGET_DIR`; `make install` copies the executable from that same target/output pair. Windows metadata preservation uses `windows-sys`. Read-only commands borrow lines from a single UTF-8 buffer; batch sorting and file reconstruction each run once.
 
 Build or verify the bundled Windows x64 CLI from the repository root:
 
@@ -65,7 +67,9 @@ The `nextOffset` field appears when another page is needed. A `textTruncated:tru
 printf '%s' '{"windows":[{"offset":40,"limit":8},{"offset":200,"limit":12}]}' | hledit read-windows main.rs
 ```
 
-Up to eight windows share one snapshot, a 2,000-line limit and a 96 KiB JSON budget. Overlapping or adjacent windows merge; each returned segment lists its 1-based `requestedWindows` indices. `truncated` is relative to the requested segment, not the remainder of the file. Incomplete segments include `nextOffset`; a text-truncated row remains the next offset. Merged windows requiring more than 2,000 lines are rejected with `windows_budget_exceeded` before any content is produced. The Pi extension creates one proof only when all segments are complete; otherwise it displays a preview and asks for smaller complete reads.
+Up to eight windows share one snapshot, a 2,000-line limit and a 96 KiB JSON budget. Windows starting past EOF are skipped unless all starts are out of range, in which case the command returns `range`. Overlapping or adjacent windows merge after EOF clipping; each returned segment lists its original 1-based `requestedWindows` indices. More than 2,000 merged lines returns `windows_budget_exceeded` without content.
+
+`truncated` is relative to the requested segment, not the rest of the file. Incomplete segments include `nextOffset`; a text-truncated row remains the next offset. For one merged segment, Pi can use complete lines on a byte-limited page and continue with the missing lines. For disjoint segments, an incomplete result is preview-only: reread the required ranges in smaller calls.
 
 ### Search anchors
 

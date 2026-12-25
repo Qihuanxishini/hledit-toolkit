@@ -62,19 +62,21 @@ pub fn run(path: &Path) -> Value {
         Ok(snapshot) => snapshot,
         Err(error) => return error,
     };
-    if let Some(window) = request.windows.iter().find(|w| w.offset > snapshot.total) {
-        return json!({"ok":false,"error":"range","message":format!("offset {} exceeds file length {}",window.offset,snapshot.total),"requestedOffset":window.offset,"totalLines":snapshot.total});
-    }
     let mut sorted: Vec<Segment> = request
         .windows
         .iter()
         .enumerate()
+        .filter(|(_, w)| w.offset <= snapshot.total)
         .map(|(index, w)| Segment {
             start: w.offset,
             end: (w.offset + w.limit - 1).min(snapshot.total),
             requested: vec![index + 1],
         })
         .collect();
+    if sorted.is_empty() {
+        let offset = request.windows[0].offset;
+        return json!({"ok":false,"error":"range","message":format!("offset {offset} exceeds file length {}",snapshot.total),"requestedOffset":offset,"totalLines":snapshot.total});
+    }
     sorted.sort_by_key(|segment| segment.start);
     let mut segments: Vec<Segment> = Vec::new();
     for segment in sorted {
@@ -90,7 +92,7 @@ pub fn run(path: &Path) -> Value {
     for segment in &mut segments {
         segment.requested.sort_unstable();
     }
-    // [喵喵喵]: 联合 proof 要求整组完整，确定超行数时避免输出随后必须重读的正文。
+    // [喵喵喵]: 行数按裁剪、去重后的有效范围计费；只有字节预算允许分页。
     let requested_lines: usize = segments
         .iter()
         .map(|segment| segment.end - segment.start + 1)

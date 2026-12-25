@@ -86,7 +86,14 @@ impl Snapshot {
                     "path is a directory; provide a regular text file",
                 )
             } else {
-                failure("io", error)
+                let kind = match error.kind() {
+                    io::ErrorKind::NotFound => "not_found",
+                    io::ErrorKind::PermissionDenied => "permission_denied",
+                    _ => return failure("io", error),
+                };
+                let mut result = failure("io", error);
+                result["ioKind"] = Value::from(kind);
+                result
             }
         })?;
         Self::parse(bytes)

@@ -1,7 +1,7 @@
 import { anchorTokenLine } from "./anchor.ts";
 import type { HleditRun } from "./cli.ts";
 import { nextProofId } from "./proof-id.ts";
-import { MAX_READ_LIMIT, MAX_READ_WINDOWS, MAX_WINDOWS_BYTES, normalizeToolPath } from "./read-args.ts";
+import { formatReadWindow, MAX_READ_LIMIT, MAX_READ_WINDOWS, MAX_WINDOWS_BYTES, normalizeToolPath } from "./read-args.ts";
 import { readAnchorsResult } from "./read-result.ts";
 import { isRawRevision, isRecord, parseRunObject, rejectedToolResult, type HleditReadLine, type TextResult } from "./result.ts";
 import type { ReadAnchorsParams } from "./schema.ts";
@@ -46,7 +46,7 @@ function mergeWindows(windows: readonly ReadWindow[], totalLines: number): Windo
 		offset: window.offset,
 		end: Math.min(window.offset + window.limit - 1, totalLines),
 		requestedWindows: [index + 1],
-	})).sort((a, b) => a.offset - b.offset);
+	})).filter((window) => window.offset <= totalLines).sort((a, b) => a.offset - b.offset);
 	const merged: typeof sorted = [];
 	for (const window of sorted) {
 		const last = merged.at(-1);
@@ -67,11 +67,11 @@ export function parseWindowsReadMetadata(value: unknown): WindowsReadMetadata | 
 		!safeInteger(value.totalLines, 1) || typeof value.truncated !== "boolean" || !Array.isArray(value.windows)) return undefined;
 	const totalLines = value.totalLines;
 	const requested = parseWindows(value.requested);
-	if (!requested || requested.some((window) => window.offset > totalLines)) return undefined;
+	if (!requested) return undefined;
 	const expected = mergeWindows(requested, totalLines);
-	if (expected.length !== value.windows.length) return undefined;
+	if (!expected.length || expected.length !== value.windows.length ||
+		expected.reduce((sum, window) => sum + window.limit, 0) > MAX_READ_LIMIT) return undefined;
 	const windows: WindowRead[] = [];
-	let totalReturned = 0;
 	for (const [index, item] of value.windows.entries()) {
 		const segment = expected[index]!;
 		if (!isRecord(item) || item.offset !== segment.offset || item.limit !== segment.limit ||
@@ -85,8 +85,6 @@ export function parseWindowsReadMetadata(value: unknown): WindowsReadMetadata | 
 				(line.textTruncated === true && row !== item.lines.length - 1)) return undefined;
 			lines.push({ line: line.line as number, anchor: line.anchor as string, text: line.text, textTruncated: line.textTruncated === true });
 		}
-		totalReturned += lines.length;
-		if (totalReturned > MAX_READ_LIMIT) return undefined;
 		const last = lines.at(-1);
 		const truncated = lines.length < segment.limit || last?.textTruncated === true;
 		const nextOffset = truncated ? last ? last.line + (last.textTruncated ? 0 : 1) : segment.offset : undefined;
@@ -97,15 +95,35 @@ export function parseWindowsReadMetadata(value: unknown): WindowsReadMetadata | 
 	return { path: value.path, revision: value.revision, totalLines: value.totalLines, requested, windows, truncated: value.truncated };
 }
 
+// [喵喵喵]: 按合并后的物理段判定。连续页可用已返回的完整行；分散段不能拆开授予联合证据。
+export function canProveWindows(read: WindowsReadMetadata): boolean {
+	return !read.truncated || (read.windows.length === 1 && read.windows[0]!.lines.some((line) => !line.textTruncated));
+}
+
+export function skippedWindows(read: WindowsReadMetadata): number[] {
+	return read.requested.flatMap(({ offset }, i) => offset > read.totalLines ? [i + 1] : []);
+}
+
 function formatWindowsRead(read: WindowsReadMetadata, proofId?: string): string {
 	const output = proofId ? [`proof_id: ${proofId}`] : ["Incomplete windows; this call created no read proof."];
 	for (const window of read.windows) {
 		const last = window.lines.at(-1);
-		output.push(`-- windows ${window.requestedWindows.join(",")}: ${window.offset}-${window.offset + window.limit - 1}${window.truncated ? "; incomplete" : ""} --`);
+		const end = window.offset + window.limit - 1;
+		const actual = last ? `${window.offset}-${last.line}` : "empty";
+		const status = window.truncated ? `/${read.totalLines}; incomplete` : end === read.totalLines ? `/${read.totalLines}; EOF` : "";
+		output.push(`-- windows ${window.requestedWindows.join(",")}: ${actual}${status} --`);
 		output.push(...window.lines.map((line) => `${line.anchor}:${line.text}`));
-		if (window.truncated) output.push(`Pending source lines: ${window.nextOffset}-${window.offset + window.limit - 1}.${last?.textTruncated ? " Source text is truncated; its anchor is not proof." : ""}`);
+		if (window.nextOffset === undefined) continue;
+		if (last?.textTruncated) output.push(`Line ${last.line} is truncated; its anchor is not proof.`);
+		if (read.windows.length === 1) {
+			const offset = last?.textTruncated ? last.line + 1 : window.nextOffset;
+			if (offset <= end) output.push(`-- next ${formatReadWindow({ offset, limit: end - offset + 1 })} --`);
+		} else output.push(`Pending source lines: ${window.nextOffset}-${end}.`);
 	}
-	if (read.truncated) output.push("No windows from this call were registered. Read the required ranges in smaller calls, including completed windows, and use the latest proof_id. Do not edit from this preview.");
+	for (const index of skippedWindows(read)) {
+		output.push(`-- window ${index} starts at ${read.requested[index - 1]!.offset}, beyond EOF (${read.totalLines} lines); skipped --`);
+	}
+	if (!proofId && read.windows.length > 1) output.push("No windows from this call were registered. Read the required ranges in smaller calls, including completed windows, and use the latest proof_id. Do not edit from this preview.");
 	return output.join("\n");
 }
 
@@ -128,11 +146,11 @@ export function readWindowsResult(run: HleditRun, request: WindowsRequest): Text
 	if (!read) return rejectedToolResult("The bundled CLI returned an incompatible read-windows response; no proof was created. Resync the bundled CLI before retrying.", {
 		code: "invalid_read_response", message: "Invalid read-windows metadata.",
 	});
-	const proofId = read.truncated ? undefined : nextProofId();
+	const proofId = canProveWindows(read) ? nextProofId() : undefined;
 	return {
 		content: [{ type: "text", text: formatWindowsRead(read, proofId) }],
 		details: {
-			disposition: read.truncated ? "rejected" : "succeeded",
+			disposition: proofId ? "succeeded" : "rejected",
 			path: request.path, windowsRead: read,
 			...(proofId ? { proofId } : { error: { code: "incomplete_windows", message: "Read windows exceeded the shared budget; no proof was created." } }),
 		},

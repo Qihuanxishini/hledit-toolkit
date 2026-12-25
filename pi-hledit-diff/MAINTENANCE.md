@@ -70,7 +70,8 @@ read_windows({ path: string, windows: Array<{ offset: number; limit: number }> }
 - 编辑前完整读取会被消费的原始行。两种入口都直接提供锚点和 proof，不先普通读再重复取锚点。
 - `read_windows.windows` 必填、1–8 项；每项显式提供 1-based offset 与 limit（1–2000）。不接受顶层 offset/limit。宿主转换后仍不满足范围约束的值由 schema 拒绝。
 - 单窗口调用 `read-range`，多窗口调用 `read-windows`（JSON stdin）。响应验证 revision、总行数、连续性/递增顺序、锚点格式、分页和 source-line truncation；正文与 `details.read` / `details.windowsRead` 由同一已验证结构生成。
-- 多窗口的乱序、重叠或相邻范围按物理位置合并，保留原始请求编号。一份 `Snapshot` 共享 2,000 行 / 96 KiB JSON 预算；仅当所有段完整时，一次登记联合证据并发出 proof。任一段不完整，本次全部结果仅供预览，需分小批重读所需范围，包括已完成段。
+- 多窗口先校验所有参数，在同一 `Snapshot` 上按 EOF 裁剪；起点越界的窗口跳过并报告原编号，全部越界（含空文件）则返回 `range`。剩余窗口按物理位置合并重叠或相邻段，保留原始请求编号。合并后超过 2,000 行直接拒绝；字节预算仍为 96 KiB JSON，不因最终只剩一段而降为 50 KiB。
+- `parseWindowsReadMetadata` 根据原始请求和总行数重算有效物理段、编号和续读位置。`canProveWindows` 允许单个合并段按页登记完整行；多个独立段必须全部完整，任一段不完整时本次全部结果仅供预览。实时与分支恢复均要求 `succeeded` 和已发放的 `proofId`，不升级历史预览。压缩记录看过的文件，不代表具备编辑证据。
 - 单窗口中，单行超过 50 KiB JSON 页预算时仅返回截断文本；该行不建立 proof。后续仍有物理行时提供 `nextOffset` 和 `read({path, offset, limit})` 续读参数。搜索同样保留自己的顶层 offset 游标。
 - CLI 执行、响应验证和 evidence 更新是同一个 canonical file queue 事务。不得在队列外记录晚到 snapshot。
 
@@ -106,7 +107,7 @@ read_windows({ path: string, windows: Array<{ offset: number; limit: number }> }
 - 固定调用 `search`。一次匹配遍历计算全文件 `totalMatches` 并收集有界页候选，随后按精确 JSON 字节预算渲染，不保存全文件命中索引。正文区分全文件匹配数和本页匹配/上下文源行数；offset 是返回源行下界，较早匹配仍可贡献后置上下文。零命中同 revision 保留旧证据并回显当前 proof，不同 revision 清除旧状态。
 - 搜索返回的完整匹配/上下文行可以贡献局部 proof；搜索结果不保证连续覆盖，范围编辑缺口由 apply 内部自动分页补读。
 
-读取结果的 proof 规则：非空单窗口 read/search 发出 `proof_id`，多窗口仅在整组完整时发出，均写入正文与 `details.proofId`。同一证据代合并完整行并保留尚未被容量淘汰的 id。proof 定义 token 的原始坐标空间，不能随编辑改为指向新目标；外部 revision 变化失效旧状态，已验证 apply 建立新代并保留受限迁移。`textTruncated` 行不建立 proof。`src/proof-id.ts` 使用 96 位随机进程 nonce 加 BigInt 单调序号；id 不是授权凭证，正确性仍依赖来源、逐行覆盖和 CLI revision 复检。
+读取结果的 proof 规则：非空单窗口 read/search 及满足上述取证条件的多窗口发出 `proof_id`，均写入正文与 `details.proofId`。同一证据代合并完整行并保留尚未被容量淘汰的 id。proof 定义 token 的原始坐标空间，不能随编辑改为指向新目标；外部 revision 变化失效旧状态，已验证 apply 建立新代并保留受限迁移。`textTruncated` 行不建立 proof。`src/proof-id.ts` 使用 96 位随机进程 nonce 加 BigInt 单调序号；精确查找失败后才提示可能漏抄的序号，禁止前缀匹配或默认最新 id。id 不是授权凭证，正确性仍依赖来源、逐行覆盖和 CLI revision 复检。
 
 ### `edit`
 
@@ -219,9 +220,10 @@ Windows 使用 `windows-sys` 处理 DACL，创建临时文件时即传入目标�
 ```
 
 - `findChangeShapeIssue` 在 `selectProof` 之前拦截仅凭请求即可判定的自相矛盾：区间锚点倒置（`reversed_anchor_range`）、`lines` 行首粘贴了本次提交过或当前证据中存在的锚点 token（`anchor_token_in_lines`，在 file queue 内通过 `anchorsRequiringRead(path, [anchor])` 按需查询，不构造或复制全文件锚点集合）。这类问题重读文件无法修复，必须让模型改参数，因此不得落到 `insufficient_read_proof` 的补读指令上；正文明确声明重读无效并给出交换/删前缀的具体动作。检测即拒绝，不自动修正，不在参数预处理阶段改写编辑语义；
-- CLI 冲突诊断对外引用公开 changes 数组的零基下标（与模型传入参数 1:1 对齐；内部一基 changeNumber 在输出前减一转换），保留冲突双方及范围/插入边界原因；指示合并或消除重叠，不引导调用方用重读修复参数冲突；
+- 参数诊断列出错误字段并合并相同的修正说明。空插入不得自动改为空行、删除或跳过。CLI 冲突按公开 `changes` 的零基下标报告双方操作及对应锚点，指示合并或消除重叠，不引导重读；
 - 锚点工具在 `execute()` 返回边界直接设置 Pi `isError`：插件侧 `insufficient_read_proof` 是可恢复补读结果，设为 `false`；其他非成功结果设为 `true`，包括 `source_line_truncated`、`proof_recovery_read_failed`、`proof_recovery_budget_exceeded` 和 `proof_recovery_source_changed`；原生读取回退保留宿主错误语义；
 - 读取错误码全集为 `range` / `binary` / `encoding` / `directory` / `io` / `pattern` / `broad_pattern` / `windows_budget_exceeded`，每个码都必须有本地化 message，落到兑底分支等于只把错误码丢给模型；message 本身说不清下一步动作时再补 hint（`range` / `directory` / `pattern` / `broad_pattern`）。`pattern` 转发 CLI 的 RE2 编译原文（出错位置本身就是要改的东西）并点名 RE2 不支持 lookahead/lookbehind/backreference；`broad_pattern` 指向 `read`；
+- 文件读取 `io` 的可选 `ioKind` 由 Rust `ErrorKind` 或原生读取异常的 `code` 判定：`not_found` 先列目录或查找文件名，`permission_denied` 先检查读取权限。其他原因保留通用诊断。补读缺失目标不指示继续读原路径，补读完成只提示复核并显式重提，不自动编辑；
 - 读取和写入的 `io` 拒绝保留简洁英文摘要，并在正文追加 `Diagnostic: <rawMessage>`，原样保留操作阶段、系统原文与错误码；`replace target` 阶段的 `os error 32` 单独说明 Windows 共享冲突，要求等待并发访问结束或核实占用方，不换锚点、不盲目重试或降级非原子覆盖。`details.error.rawMessage` 和 disposition 不变，不自动重试；
 - revision mismatch 仍为 `stale`，但 `failed:-1` 表示整批版本失效；CLI 从同一当前 snapshot 返回首项请求附近的有界 `currentAnchors` 及该快照的 `totalLines`，不把版本变化说成端点锚点错误。完整 snapshot 供显式复核与续编（`totalLines` 随恢复代登记，使该代保留越界预检，不把越界锚点误导入自动补读），缺失或截断时按请求范围定向重读；stale remap 与 snapshot 均不触发自动修正或重试；
 - `source_changed_before_commit` 是确认零写入；CLI 从未启动使用 `unavailable`；
@@ -302,7 +304,11 @@ cd ../pi-hledit-diff
 npm run check
 ```
 
-`test:bundled` 必须覆盖 CLI contract、anchor hash 对拍、工具激活与 tool-result 集成；`check` 包含类型检查与全部测试，已覆盖这些契约用例。Rust 工具链和依赖分别固定在 `rust-toolchain.toml` 与 `Cargo.lock`，Windows release 使用 Rust 随附 linker 与静态 CRT。构建脚本以同一份显式 target / target-dir 供 Cargo 构建与产物复制使用，固定为 `x86_64-pc-windows-msvc` / `cli/target`，不受 Cargo 外部目标和输出目录配置影响；同步生成 binary、第三方许可和 `hledit.build.json`，后者记录规范化源码指纹、binary SHA-256、许可摘要与工具链。CI 在覆盖 tracked binary 前核对指纹并运行 `test:bundled`，再从源码构建、核对重建产物指纹并运行 `check`。平台运行库可能随构建机不同，不能把源码指纹检查描述成跨主机逐字节可复现或真实性签名；源码、锁文件、构建脚本或产物变化后必须重新构建与核对。
+`test:bundled` 必须覆盖 CLI contract、anchor hash 对拍、工具激活与 tool-result 集成；`check` 包含类型检查与全部测试，已覆盖这些契约用例。
+
+`cli/rust-toolchain.toml` 选择 Rust `stable` 通道，不锁定编译器版本；`cli/Cargo.lock` 仍锁定依赖版本。本地与 CI 的 `stable` 可能不同，对比构建结果时以 `hledit.build.json` 的 `rustc` 字段为准。
+
+Windows release 使用 Rust 随附的链接器与静态 CRT。构建和复制产物都使用 `x86_64-pc-windows-msvc` 和 `cli/target`，不受 Cargo 外部目标和输出目录配置影响。构建脚本同步生成二进制文件、第三方许可和 `hledit.build.json`，后者记录规范化源码指纹、二进制文件 SHA-256、许可摘要与工具链。CI 在覆盖仓库自带的 CLI 前核对指纹并运行 `test:bundled`，再从源码构建、核对重建产物指纹并运行 `check`。平台运行库可能随构建机不同，不能把源码指纹检查描述成跨主机逐字节可复现或真实性签名；源码、锁文件、构建脚本或产物变化后必须重新构建与核对。
 
 Windows 构建与 `-VerifyOnly` 还检查仓库根目录、bundle 目录及实际 exe 的完整性标签，拒绝低于 Medium 的制品；构建时也核对 Cargo 实际产物。此检查只读安全元数据，不修改 ACL，不申请提升权限。完整性标签不属于 Git 内容或 SHA-256 指纹，不能用制品哈希匹配代替部署目录检查。写入验收必须用真实非管理员令牌，并包含普通 Medium 用户目录；管理员进程或 Low 测试目录中的成功结果不足以证明该链路可用。
 

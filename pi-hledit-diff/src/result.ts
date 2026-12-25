@@ -103,6 +103,7 @@ export type HleditErrorMetadata = {
 	code: string;
 	message: string;
 	rawMessage?: string;
+	ioKind?: "not_found" | "permission_denied";
 	hint?: string;
 	requestedOffset?: number;
 	totalLines?: number;

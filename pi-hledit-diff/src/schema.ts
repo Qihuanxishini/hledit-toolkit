@@ -18,13 +18,13 @@ const CHANGE_ITEM_SCHEMA = Type.Object({
 	action: Type.Unsafe<ChangeAction>({
 		type: "string",
 		enum: CHANGE_ACTIONS,
-		description: "'replace' (for range replacement or deletion), 'insert_before', or 'insert_after'.",
+		description: "'replace' to replace or delete; 'insert_before' or 'insert_after' to add lines.",
 	}),
 	anchors: Type.Array(Type.String({ pattern: ANCHOR_PATTERN }), {
 		minItems: 1, maxItems: 2,
-		description: "Exactly one LN#HASH for inserts; prefer [anchor] for single-line replace. Replace also accepts [start, end] inclusive, including equal endpoints.",
+		description: "Copy LN#HASH exactly (e.g. 123#AbC). Inserts: [anchor]. Replace: [anchor] or inclusive [start, end] (equal allowed).",
 	}),
-	lines: Type.String({ description: "Raw text (\\n separated). Use \"\" for deletion, \"\\n\" for one blank line. Inserts require non-empty text." }),
+	lines: Type.String({ description: "Raw text (\\n separated). Only replace accepts \"\" to delete. For a blank line use \"\\n\". Omit unused changes; never insert \"\"." }),
 }, STRICT_OBJECT);
 
 export const HLEDIT_READ_ANCHORS_PARAMS_SCHEMA = Type.Object(
@@ -35,7 +35,7 @@ export const HLEDIT_READ_ANCHORS_PARAMS_SCHEMA = Type.Object(
 			limit: Type.Integer({ minimum: 1, maximum: MAX_READ_LIMIT }),
 		}, STRICT_OBJECT), {
 			minItems: 1, maxItems: MAX_READ_WINDOWS,
-			description: "Same-file ranges; use one entry for a single range. offset is 1-based; limit is a line count. Multiple windows share a 2000-line/96 KiB budget.",
+			description: "1-based offset and line count. Overlapping or adjacent ranges merge. Starts beyond EOF are skipped if any range fits.",
 		}),
 	},
 	STRICT_OBJECT,
@@ -57,7 +57,7 @@ export const HLEDIT_SEARCH_ANCHORS_PARAMS_SCHEMA = Type.Object(
 export const HLEDIT_APPLY_FILE_CHANGES_PARAMS_SCHEMA = Type.Object(
 	{
 		path: PATH_SCHEMA,
-		proof_id: Type.String({ minLength: 1, description: "Proof for these anchors' file and generation." }),
+		proof_id: Type.String({ minLength: 1, description: "Copy the full proof_id for these anchors' file and generation, including the suffix." }),
 		changes: Type.Array(CHANGE_ITEM_SCHEMA, {
 			minItems: 1,
 			maxItems: MAX_FILE_CHANGE_COUNT,

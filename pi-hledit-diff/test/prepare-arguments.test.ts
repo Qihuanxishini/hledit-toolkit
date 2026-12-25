@@ -99,7 +99,7 @@ test("prepareFileChangeArguments validates changes and rejects invalid fields", 
 	const cases: [args: unknown, message: RegExp][] = [
 		[{ ...base, replace_ranges: [{ start_anchor: "12#Ab1", end_anchor: "12#Ab1", lines: "x" }] }, /Grouped arrays.*are no longer supported/],
 		[{ ...base, changes: [{ ...item, action: "delete" }] }, /changes\[0\]\.action must be one of 'replace', 'insert_before', 'insert_after'/],
-		[{ ...base, changes: [{ ...item, extra: "no", anchors: ["12#Ab1-13#Ab2"] }] }, /changes\[0\] \(replace\) was rejected: must not carry extra[\s\S]*changes\[0\]\.anchors\[0\] must be one complete LN#HASH token[\s\S]*two separate array elements/],
+		[{ ...base, changes: [{ ...item, extra: "no", anchors: ["12#Ab1-13#Ab2"] }] }, /changes\[0\] \(replace\) was rejected: must not carry extra.*changes\[0\]\.anchors\[0\]: invalid anchor "12#Ab1-13#Ab2".*complete LN#HASH token.*two separate array elements/],
 		[{ ...base, changes: [{ action: "insert_before", anchor: "12#Ab1", lines: "x" }] }, /must not carry anchor/],
 		[{ ...base, changes: [{ ...item, end_anchor: "13#Ab2" }] }, /must not carry end_anchor/],
 		[{ ...base, changes: [{ ...item, action: "insert_before", anchors: ["12#Ab1", "13#Ab2"] }] }, /requires exactly one anchor/],
@@ -117,6 +117,7 @@ test("prepareFileChangeArguments validates changes and rejects invalid fields", 
 		[{ ...base, changes: Array(201).fill(item) }, /1-200 items in changes/],
 	];
 	for (const [args, message] of cases) {
+		const original = structuredClone(args);
 		assert.throws(() => validate(args), (error: unknown) => {
 			assert.ok(error instanceof Error);
 			assert.match(error.message, message);
@@ -127,6 +128,7 @@ test("prepareFileChangeArguments validates changes and rejects invalid fields", 
 		assert.deepEqual(decodeFileChangeInput(args as FileChangeInput), { error: (() => {
 			try { prepareFileChangeArguments(args); } catch (error) { return (error as Error).message.replace(/ No edit was executed;.*$/, ""); }
 		})() });
+		assert.deepEqual(args, original);
 	}
 	const valid: FileChangeInput = {
 		path: "src/a.ts", proof_id: "p.1",
@@ -139,4 +141,24 @@ test("prepareFileChangeArguments validates changes and rejects invalid fields", 
 	};
 	assert.equal(Value.Check(HLEDIT_APPLY_FILE_CHANGES_PARAMS_SCHEMA, valid), true);
 	assert.ok("params" in decodeFileChangeInput(validate(valid)));
+});
+
+test("batch argument errors locate each invalid insert but explain each fix only once", () => {
+	const args = { path: "src/a.ts", proof_id: "p.1", changes: [
+		{ action: "insert_before", anchors: ["12#Ab"], lines: "" },
+		{ action: "insert_after", anchors: ["13#Abcd"], lines: "" },
+	] };
+	const original = structuredClone(args);
+	assert.throws(() => prepareFileChangeArguments(args), (error: unknown) => {
+		assert.ok(error instanceof Error);
+		for (const [i, change] of args.changes.entries()) {
+			assert.ok(error.message.includes(`changes[${i}].anchors[0]: invalid anchor "${change.anchors[0]}"`));
+			assert.ok(error.message.includes(`changes[${i}] (${change.action}) requires a non-empty lines string`));
+		}
+		assert.equal(error.message.match(/Copy each complete LN#HASH token/g)?.length, 1);
+		assert.equal(error.message.match(/Use lines:"\\n" for a blank line/g)?.length, 1);
+		assert.match(error.message, /remove an unused change.*replace with lines:"" to delete.*No edit was executed.*without rereading/);
+		return true;
+	});
+	assert.deepEqual(args, original);
 });

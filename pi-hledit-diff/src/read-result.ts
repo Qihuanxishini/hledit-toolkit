@@ -190,6 +190,7 @@ function parseReadMetadata(
 type ReadErrorFacts = {
 	code: string;
 	rawMessage: string;
+	ioKind?: HleditErrorMetadata["ioKind"];
 	requestedOffset?: number;
 	totalLines?: number;
 };
@@ -216,6 +217,8 @@ function localizeReadErrorMessage(facts: ReadErrorFacts): string {
 		return "The provided path is a directory, but hledit reads one concrete text file at a time.";
 	}
 	if (code === "io") {
+		if (facts.ioKind === "not_found") return "The target file was not found.";
+		if (facts.ioKind === "permission_denied") return "Permission to read the target file was denied.";
 		return "The file could not be read. Check its path, permissions, and whether it still exists.";
 	}
 	if (code === "pattern") {
@@ -236,6 +239,8 @@ function readErrorHint(facts: ReadErrorFacts): string | undefined {
 			? "The file is empty, so no anchors exist. To add content to an empty file, use write."
 			: `Set offset (or windows[].offset in read_windows) to an integer from 1 through ${facts.totalLines}.`;
 	}
+	if (facts.ioKind === "not_found") return "List the parent directory or search for the file name. Verify the path before retrying; do not repeat the same missing path.";
+	if (facts.ioKind === "permission_denied") return "Check read permissions for this file and its parent directories before retrying.";
 	if (facts.code === "directory") {
 		return "Provide a concrete text file path. For a directory-wide search, locate candidate files first and search them individually.";
 	}
@@ -254,20 +259,21 @@ function parseReadErrorMetadata(parsed: Record<string, unknown>): HleditErrorMet
 	const totalLines = isIntegerAtLeast(parsed.totalLines, 0) ? parsed.totalLines : undefined;
 	if (parsed.error === "range" && (requestedOffset === undefined || totalLines === undefined)) return undefined;
 
-	const facts: ReadErrorFacts = {
+	return readErrorMetadata({
 		code: parsed.error,
 		rawMessage: parsed.message,
+		...(parsed.error === "io" && (parsed.ioKind === "not_found" || parsed.ioKind === "permission_denied") ? { ioKind: parsed.ioKind } : {}),
 		...(requestedOffset !== undefined ? { requestedOffset } : {}),
 		...(totalLines !== undefined ? { totalLines } : {}),
-	};
+	});
+}
+
+function readErrorMetadata(facts: ReadErrorFacts): HleditErrorMetadata {
 	const hint = readErrorHint(facts);
 	return {
-		code: facts.code,
+		...facts,
 		message: localizeReadErrorMessage(facts),
-		rawMessage: facts.rawMessage,
 		...(hint ? { hint } : {}),
-		...(requestedOffset !== undefined ? { requestedOffset } : {}),
-		...(totalLines !== undefined ? { totalLines } : {}),
 	};
 }
 
@@ -317,8 +323,25 @@ export function formatReadMetadata(read: HleditReadMetadata, proofId?: string, m
 	].join("\n");
 }
 
-function formatReadError(error: HleditErrorMetadata): string {
+export function nativeReadFailure(path: string, cause: unknown): TextResult | undefined {
+	if (!isRecord(cause)) return undefined;
+	const ioKind = cause.code === "ENOENT" ? "not_found"
+		: cause.code === "EACCES" || cause.code === "EPERM" ? "permission_denied" : undefined;
+	if (!ioKind) return undefined;
+	const rawMessage = cause instanceof Error ? cause.message : String(cause.code);
+	return rejectedRead(path, readErrorMetadata({ code: "io", ioKind, rawMessage }));
+}
+
+function rejectedRead(path: string, error: HleditErrorMetadata): TextResult {
+	return {
+		content: [{ type: "text", text: formatReadError(path, error) }],
+		details: { disposition: "rejected", path, error },
+	};
+}
+
+function formatReadError(path: string, error: HleditErrorMetadata): string {
 	const lines = [error.message];
+	if (error.code === "io") lines.push(`Path: ${JSON.stringify(path)}`);
 	if (error.hint) lines.push(`Suggestion: ${error.hint}`);
 	lines.push(`Error code: ${error.code}`);
 	if (error.code === "io" && error.rawMessage) lines.push(`Diagnostic: ${error.rawMessage}`);
@@ -353,10 +376,7 @@ export function readAnchorsResult(run: HleditRun, request: NormalizedReadRequest
 				details: { disposition: "unavailable", path: request.path },
 			};
 		}
-		return {
-			content: [{ type: "text", text: formatReadError(error) }],
-			details: { disposition: "rejected", path: request.path, error },
-		};
+		return rejectedRead(request.path, error);
 	}
 
 	const read = parseReadMetadata(parsed, request);

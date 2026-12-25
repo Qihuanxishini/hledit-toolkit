@@ -167,7 +167,7 @@ function staleReadInstruction(result: Record<string, unknown>, context: ApplyRes
 	return `Before retrying, call ${formatReadCall(context.path, { offset, limit })}${lastLine < end ? `, then continue with nextOffset through line ${end}` : ""}. Reconfirm the intended target; prior line numbers may have shifted. Do not reuse anchors from before the change.`;
 }
 
-function localizeInvalidApplyMessage(rawMessage: string, failedChange: number | undefined): string {
+function localizeInvalidApplyMessage(rawMessage: string, failedChange: number | undefined, changes: ApplyResultContext["changes"]): string {
 	const prefix = failedChange === undefined ? "The batch request" : fileChangeReference(failedChange - 1);
 	const unknownField = /unknown field "([^"]+)"/.exec(rawMessage);
 	if (unknownField) return `The batch JSON contains unsupported field ${JSON.stringify(unknownField[1])}. Check the field spelling.`;
@@ -186,9 +186,16 @@ function localizeInvalidApplyMessage(rawMessage: string, failedChange: number | 
 		// [喵喵喵]: CLI 零基编号仅用于定位，模型直接看到公开 changes 下标。
 		const conflict = /^edit (\d+) overlaps edit (\d+):/.exec(rawMessage);
 		const indexes = conflict?.slice(1).map(Number);
-		const subject = indexes?.every(Number.isSafeInteger)
-			? `${fileChangeReference(indexes[0]!)} and ${fileChangeReference(indexes[1]!)} conflict`
-			: `${prefix} conflicts with another change`;
+		let subject = `${prefix} conflicts with another change`;
+		if (indexes?.every(Number.isSafeInteger)) {
+			subject = `${fileChangeReference(indexes[0]!)} and ${fileChangeReference(indexes[1]!)} conflict`;
+			const targets = indexes.map((index) => {
+				const change = changes?.[index];
+				if (!change) return undefined;
+				return isInsertChange(change) ? `${change.operation} ${change.anchor}` : `replace ${change.start_anchor} through ${change.end_anchor}`;
+			});
+			if (targets.every(Boolean)) subject += ` (${targets.join(" vs ")})`;
+		}
 		return `${subject}: overlapping source ranges or insertion boundaries. Merge them or make them non-overlapping; rereading cannot resolve this conflict.`;
 	}
 	return `${prefix} is invalid. Check operation, anchors, range order, and lines.`;
@@ -241,7 +248,7 @@ function parseApplyErrorMetadata(result: Record<string, unknown>, context: Apply
 			message = "The target changed before atomic commit. No content was written.";
 			break;
 		case "invalid":
-			message = localizeInvalidApplyMessage(result.message, failedChange);
+			message = localizeInvalidApplyMessage(result.message, failedChange, context.changes);
 			break;
 		case "binary":
 			message = "The target appears to be binary and cannot be modified as text.";

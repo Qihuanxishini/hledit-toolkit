@@ -24,15 +24,15 @@ Hash 与 Snow 等其他 read/edit 覆盖后端互斥，必须只启用一套。�
 - 规范锚点是 `LN#[A-Za-z0-9_-]{3}` token。公开 change 只复制范围首尾或 insert 依附行；区间内部 proof 由插件从 evidence 注入。apply 使用严格输入，不剥离带源码后缀的 anchor，也不迁移旧字段或包装形状。
 - 公开修改协议由单一有序数组 `changes` 表达，每项统一必填 `action`（`replace`、`insert_before`、`insert_after`）、`anchors` 和 `lines`。单行替换/删除推荐一个 token，也接受相同双端点；两个端点表示替换/删除的首尾闭区间。插入必须只有一个锚点且文本非空。`replace` 使用 `lines: ""` 表示删除，不接受缺省文本。普通 JSON Schema 无需可选字段或 anyOf 对象联合，不要求额外模型/provider 模式；不接受旧 `anchor/end_anchor` 字段。
 - 所有项都使用本批编辑前的快照坐标；提交顺序不要求按文件位置排列，回包 delta 按物理位置给出。`replace` 精确替换指定范围或删除；`insert_before` / `insert_after` 依附于锚点行前/后插入，不消费依附行。
-- `lines` 接受换行分隔字符串；一个末尾换行仅终止末行，无尾换行也合法；单独一个 `"\n"` 写入一行空行。`replace` 中显式空字符串表示删除目标范围。
+- `lines` 接受换行分隔字符串；一个末尾换行仅终止末行，无尾换行也合法。插入空行用 `"\n"`，不需要的修改项直接省略；`lines: ""` 只能配合 `replace` 删除目标范围。
 - `changes` 数组限 1–200 项、1 MiB replacement UTF-8 bytes 和 20,000 个输出行；单次提交原子 batch，任一项非法、冲突、proof 不完整或 stale 时均不写入。
 - change 编号与 `changes` 数组下标（`changes[0]`, `changes[1]` 等）1:1 严格对齐，回包与诊断信息直观清晰。
-- proof 归属优先校验：跨文件使用时只报告归属错误，未知或被淘汰的 proof 要求重新获取目标证据，不把旧锚点配上当前 proof 猜测执行。revision 过期返回目标附近的当前快照，完整快照附带可续编的 `proof_id`；审阅后显式提交，插件不会自动重试。
+- 从同一份结果完整复制 `proof_id`（包括末尾的点和序号）与锚点。跨文件凭据会被拒绝，漏抄序号可回看原结果；未知或被淘汰的 proof 要求重新获取目标证据，不猜测匹配。revision 过期返回目标附近的当前快照，完整快照附带可续编的 `proof_id`；审阅后显式提交，插件不会自动重试。
 - `insufficient_read_proof` 会在同一 canonical file queue 内自动分页执行定向只读，直到目标缺口完整覆盖或触及恢复预算。结果返回全部 `recoveredReads`、最新 evidence 和一个权威 `proof_id`，但不会自动重放修改；审阅当前源码与端点锚点后再显式重提 apply。
 - 定向补读按整批实际缺口规划，共享 1,200 行、4 页、96 KiB 正文预算；预算耗尽后保留已返回页并列出合法的剩余窗口。目标越界、被消费或旧范围不再连续时停止计划，要求重新定位；补读期间 revision 变化则丢弃本次页面并失效旧证据。截断源码不可建立 proof，补读不会自动执行编辑。
-- 读取错误给出可操作正文：`pattern` 转发 RE2 编译原文并说明 RE2 不支持 lookahead/lookbehind/backreference（可改用 `literal:true`），`broad_pattern` 指向 `read`。
+- 找不到目标时先列出父目录或搜索实际文件名；权限不足时检查文件和父目录的读取权限。原始系统诊断保留在展开正文中。`pattern` 转发 RE2 编译原文并说明 RE2 不支持 lookahead/lookbehind/backreference（可改用 `literal:true`），`broad_pattern` 指向 `read`。
 - `read` 使用可选顶层 `offset/limit`；`read_windows` 每个窗口必须显式提供 `offset/limit`，不混用两种参数形状。`read` 的非锚点范围语义委托原生读取并明确无 proof；窗口和搜索范围按各自 schema 校验。搜索区分全文件匹配数与本页源行数；offset 是返回源行下界，前面的匹配仍可贡献后置上下文。
-- 单窗口复用连续读取的分页和 proof 规则。多个窗口由 CLI 单次加载 `Snapshot`，按物理位置合并重叠或相邻窗口，并共享 2,000 行 / 96 KiB JSON 预算。只有所有请求段均完整返回时才登记联合证据；任一段不完整则本次结果仅供预览，不发 proof，应分小批重新读取，包括先前已完成段。
+- 连续阅读优先用 `read`。`read_windows` 单窗口沿用 50 KiB 分页；多个窗口共用一次快照与 2,000 行 / 96 KiB JSON 预算。起点越界的窗口会标明并跳过，全部越界才报 `range`。重叠或相邻窗口合并后，若只剩一个连续区间，达到字节上限时已返回的完整行仍可编辑，只需按提示补读剩余范围。若仍有多个独立区间，必须全部完整才发 proof；不完整时整批仅供预览，需要分小批重读。
 - 超过单页预算的源行会标记 `textTruncated`，不能作为编辑 proof；若后面还有待读行或匹配，结果仍提供 `nextOffset` 和续读提示。
 - CLI 在临时文件同步后、原子替换前复检原始字节 revision。`source_changed_before_commit` 是确认零写入；已启动进程的取消、超时、输出超限或异常响应属于 `outcome_unknown`，必须重新读取。
 - 改变文件的成功 apply 建立新证据代并返回新 `proof_id`。CLI span 与实际执行文本逐行一致且完整时，仅回显 `changes[i].anchors` JSON 数组（单行一个 token，多行首尾两个 token）和行数，可直接复用输入语法；完整 span 保存在 `details`。返回的端点可直接续编，中间新行按需精确读取。旧 proof/token 对只迁移逐行存续且连续的目标；已消费身份不会因内容恢复而复活，无变化批次不推进证据代。
@@ -48,8 +48,7 @@ CLI 3.x capability 健康且不存在 read/edit 覆盖冲突时，插件在 `ses
 
 插件自行渲染锚点读取和编辑结果，不依赖其他显示扩展；原生图片及只读回退沿用宿主渲染：
 
-- `read` / `read_windows` 的 TUI 标题统一为 `read`，折叠仅显示单行摘要；`hledit_search_anchors` 折叠保留最多 12 个源码屏幕行的预览，溢出时提示展开。展开后显示本次返回页面的源码、`LN#HASH` gutter 与语法高亮；展示裁剪不影响模型正文或 proof。
-- 读取摘要显示实际范围和总行数，单窗口显示 EOF 或下一 offset，多窗口显示请求窗口数。搜索全文件匹配数保存在 `details.read.totalMatches`。
+- `read` / `read_windows` 的 TUI 标题统一为 `read`，折叠显示实际返回范围和行数，必要时提示续读位置或跳过的窗口编号；搜索折叠显示匹配摘要。展开后显示本页源码、`LN#HASH` 与语法高亮。展示裁剪不影响模型正文或 proof。搜索全文件匹配数保存在 `details.read.totalMatches`。
 - 文件修改按内容区宽度自适应显示：不足 120 列使用单栏，达到 120 列使用旧／新双栏；多项修改在标题中分别显示范围。每行使用 `+/- 行号 │ 代码`，单栏窄屏自动隐藏行号，长行按字素硬折行并保留空白，续行不重复行号。
 - 新增／删除行从当前主题派生淡绿／淡红底色，同一操作中配对行的变化片段加深，保留语法高亮；上下文使用当前主题的工具背景。摘要显示 `↳ diff`、增删计数、变更块数和红绿增删比例色条；空间不足时优先保留计数和局部预览状态。
 - 变更块沿用结构化预览的文件位置顺序，单栏中同一连续变更段先显示删除行、再显示新增行；双栏与行内强调只配对同一操作的连续片段，不跨操作同文匹配。缺少操作关联的旧预览保留原始顺序，不猜测配对。
@@ -97,7 +96,7 @@ cd ../pi-hledit-diff
 npm run check
 ```
 
-Rust 版本固定在 `cli/rust-toolchain.toml`，依赖固定在 `cli/Cargo.lock`。构建脚本生成静态 CRT 的 Windows x64 CLI、依赖许可及 `hledit.build.json`；`-VerifyOnly` 核对源码指纹、binary SHA-256 和许可摘要。该检查用于检测过期或错配制品，不证明跨机器逐字节可复现，也不是真实性签名。CI 分别验证 tracked 与源码重建产物的同一插件协议。
+`cli/rust-toolchain.toml` 选择 Rust `stable` 通道，`cli/Cargo.lock` 锁定依赖版本。构建脚本生成使用静态 CRT 的 Windows x64 CLI 和依赖许可，并在 `hledit.build.json` 中记录实际编译器版本。`-VerifyOnly` 核对源码指纹、二进制文件 SHA-256 和许可摘要，用于发现过期或错配的产物，不证明跨机器逐字节可复现，也不是真实性签名。CI 用同一套插件协议测试验证仓库自带和从源码重建的 CLI。
 
 修改 TypeScript 源码后，需要在 Pi 中执行 `/reload` 或开启新会话。仅替换 `bin/hledit.exe` 时，后续工具调用会直接使用新 binary。
 

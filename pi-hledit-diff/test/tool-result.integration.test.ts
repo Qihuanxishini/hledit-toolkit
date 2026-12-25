@@ -7,6 +7,8 @@ import type { ToolAnnotations, ToolExposure } from "@earendil-works/pi-coding-ag
 
 import piHleditDiffExtension from "../index.ts";
 import { HLEDIT_APPLY_FILE_CHANGES_TOOL, HLEDIT_READ_ANCHORS_TOOL, HLEDIT_SEARCH_ANCHORS_TOOL } from "../src/active-tools.ts";
+import { computeAnchorTag } from "../src/anchor-hash.ts";
+import { ReadEvidenceStore } from "../src/read-evidence.ts";
 import { formatReadMetadata } from "../src/read-result.ts";
 import type { TextResult } from "../src/result.ts";
 import { MAX_RECOVERY_TEXT_BYTES } from "../src/read-recovery.ts";
@@ -76,7 +78,7 @@ test("anchored tools preserve native read exposure and declare local read/write 
 });
 
 test("feedback recovery diagnostics preserve safety and give actionable next steps", async (t) => {
-	const directory = await mkdtemp(join(process.cwd(), ".hledit-feedback-"));
+	const directory = await mkdtemp(join(tmpdir(), ".hledit-feedback-"));
 	t.after(() => rm(directory, { recursive: true, force: true }));
 	const { registeredTools } = await registerExtensionForTest();
 	const call = (name: string, params: unknown) => registeredTools.get(name)!.execute("feedback", params as never, undefined, undefined, { cwd: directory });
@@ -136,6 +138,72 @@ test("feedback recovery diagnostics preserve safety and give actionable next ste
 		assert.equal(last.details.read!.eof, true);
 	});
 
+	await t.test("merged windows page at 96 KiB and prove only complete returned lines, live and on replay", async () => {
+		const path = "page.txt";
+		const row = "x".repeat(30 * 1024);
+		const source = `${row}\n`.repeat(5);
+		await writeFile(join(directory, path), source);
+		const page = await read(path, [{ offset: 1, limit: 2 }, { offset: 3, limit: 3 }]);
+		const { proofId, windowsRead, evidencePath } = page.details;
+		assert.equal(page.details.disposition, "succeeded");
+		assert.ok(proofId && windowsRead?.truncated && evidencePath);
+		assert.equal(windowsRead.windows.length, 1);
+		const segment = windowsRead.windows[0]!;
+		assert.deepEqual(segment.requestedWindows, [1, 2]);
+		assert.deepEqual(segment.lines.map((line) => line.line), [1, 2, 3]);
+		assert.ok(Buffer.byteLength(page.content[0]!.text) > 50 * 1024);
+		assert.equal(segment.nextOffset, 4);
+		assert.match(page.content[0]!.text, /-- next offset: 4, limit: 2 --/);
+		const anchor = segment.lines.at(-1)!.anchor;
+		const unseen = computeAnchorTag(4, row);
+		const change = (token: string) => [{ action: "replace", anchors: [token], lines: "edited" }];
+		const prefix = proofId.slice(0, 16);
+		const incomplete = await apply(path, prefix, change(anchor));
+		assert.equal(incomplete.details.error?.code, "invalid_proof_id");
+		assert.match(incomplete.content[0]!.text, /looks incomplete.*dot and sequence number.*Do not guess/);
+
+		const replay = new ReadEvidenceStore();
+		const restore = (details: TextResult["details"]) => {
+			const branch = [{ type: "message", message: { role: "toolResult", toolName: HLEDIT_READ_ANCHORS_TOOL, details } }];
+			replay.restoreFromBranch({ cwd: directory, sessionManager: { getBranch: () => JSON.parse(JSON.stringify(branch)) } } as never);
+		};
+		for (const id of [proofId, prefix]) {
+			restore({ ...page.details, proofId: id });
+			assert.ok("proof" in replay.selectProof(evidencePath, [{ operation: "insert_after", anchor, lines: ["next"] }], id));
+			assert.equal(replay.hasAnchor(evidencePath, unseen), false);
+		}
+		for (const [disposition, id] of [["rejected", undefined], ["rejected", proofId], ["succeeded", undefined]] as const) {
+			restore({ ...page.details, disposition, proofId: id });
+			assert.equal(replay.hasAnchor(evidencePath, anchor), false);
+			assert.equal(replay.getProofId(evidencePath), undefined);
+		}
+
+		const blocked = await apply(path, proofId, change(unseen));
+		assert.equal(blocked.details.error?.code, "insufficient_read_proof");
+		assert.equal(await readFile(join(directory, path), "utf8"), source);
+		const edited = await apply(path, proofId, change(anchor));
+		assert.equal(edited.details.disposition, "succeeded");
+		assert.equal((await readFile(join(directory, path), "utf8")).split("\n")[2], "edited");
+	});
+
+	await t.test("truncated disjoint windows and a lone truncated line issue no proof", async () => {
+		const path = "preview.txt";
+		const rows = `${"y".repeat(30 * 1024)}\n`.repeat(4);
+		await writeFile(join(directory, path), `first\ngap\n${"x".repeat(100 * 1024)}\n${rows}`);
+		const disjoint = await read(path, [{ offset: 1, limit: 1 }, { offset: 4, limit: 4 }]);
+		assert.equal(disjoint.details.windowsRead?.windows[0]?.truncated, false);
+		assert.equal(disjoint.details.windowsRead?.windows[1]?.nextOffset, 7);
+		assert.match(disjoint.content[0]!.text, /No windows from this call were registered/);
+		const single = await read(path, [{ offset: 3, limit: 1 }, { offset: 4, limit: 1 }]);
+		assert.equal(single.details.windowsRead?.windows[0]?.lines[0]?.textTruncated, true);
+		assert.match(single.content[0]!.text, /Line 3 is truncated; its anchor is not proof.\n-- next offset: 4, limit: 1 --/);
+		for (const result of [disjoint, single]) {
+			assert.equal(result.details.disposition, "rejected");
+			assert.equal(result.details.error?.code, "incomplete_windows");
+			assert.equal(result.details.proofId, undefined);
+		}
+	});
+
 	await t.test("search labels distinguish file totals from the offset window, including empty windows", async () => {
 		await writeFile(join(directory, "search.txt"), "L1\nx\nL2\ny\n");
 		for (const offset of [1, 3, 4]) {
@@ -193,7 +261,7 @@ test("registered tool metadata explains the contract within its budget and names
 	const applyGuidelines = applyTool.promptGuidelines.join(" ");
 	assert.match(readTool.description, /text ranges[\s\S]*shared proof_id/);
 	assert.match(readGuidelines, /not to fetch anchors after read/);
-	assert.match(readGuidelines, /Only a complete multi-window result provides proof/);
+	assert.match(readGuidelines, /Merged continuous pages prove complete lines; disjoint segments must all fit/);
 	assert.match(searchTool.description, /literal text[\s\S]*RE2 matches/);
 	assert.match(searchGuidelines, /Complete returned lines can be edited directly/);
 	assert.match(searchGuidelines, /use read only for unseen gaps/);
@@ -203,8 +271,8 @@ test("registered tool metadata explains the contract within its budget and names
 	assert.match(applyGuidelines, /Never pair old anchors with an unrelated proof/);
 	assert.match(applyGuidelines, /replace with lines: "" deletes the range/);
 	assert.match(applyGuidelines, /Use write only for new\/empty files[\s\S]*full rewrites allowed by recovery guidance/);
-	assert.match(applySchema, /anchors' file and generation/);
-	assert.ok(applySchema.includes(JSON.stringify("Raw text (\\n separated). Use \"\" for deletion, \"\\n\" for one blank line. Inserts require non-empty text.")));
+	assert.match(applySchema, /full proof_id for these anchors' file and generation, including the suffix/);
+	assert.ok(applySchema.includes(JSON.stringify('Raw text (\\n separated). Only replace accepts "" to delete. For a blank line use "\\n". Omit unused changes; never insert "".')));
 
 	assert.match(searchTool.description, /one text file/i);
 	assert.match(searchGuidelines, /one file[\s\S]*enumerate files first[\s\S]*project-wide search/);
@@ -1155,6 +1223,20 @@ test("a failed recovery read surfaces the read error instead of a proof gap", as
 	assert.equal(apply.details.recoveryReadError?.disposition, "rejected");
 	assert.equal(apply.details.recoveryReadError?.error?.code, "io");
 	assert.match(apply.content[0]?.text ?? "", /Resolve the read error below before resubmitting/);
+	assert.match(apply.content[0]!.text, /Relocate the target and obtain fresh anchors/);
+	for (const result of [
+		apply,
+		await registeredTools.get("read")!.execute("missing", { path: target } as never, undefined, undefined, context),
+		await readTool.execute("missing", { path: target, windows: [{ offset: 1, limit: 1 }, { offset: 3, limit: 1 }] } as never, undefined, undefined, context),
+		await registeredTools.get(HLEDIT_SEARCH_ANCHORS_TOOL)!.execute("missing", { path: target, pattern: "one" } as never, undefined, undefined, context),
+	]) {
+		assert.equal(result.isError, true);
+		assert.equal((result.details.recoveryReadError ?? result.details).error?.ioKind, "not_found");
+		const text = result.content[0]!.text;
+		assert.ok(text.includes(`Path: ${JSON.stringify(result === apply ? "target.txt" : target)}`));
+		assert.match(text, /List the parent directory or search for the file name.*do not repeat the same missing path/);
+		assert.doesNotMatch(text, /Remaining read windows|Call read\(/i);
+	}
 });
 
 test("multi-page proof continuation completes without rereading the payload", async (t) => {
@@ -1729,16 +1811,26 @@ test("read tool merges multi-window reads into one proof and rejects oversized m
 	await writeFile(target, Array.from({ length: 2500 }, (_, index) => `line ${index + 1}`).join("\n") + "\n", "utf8");
 	const context = { cwd: directory };
 
-	const merged = await readTool.execute("read", { path: "target.txt", windows: [{ offset: 10, limit: 5 }, { offset: 100, limit: 3 }] } as never, undefined, undefined, context);
+	const read = (windows: { offset: number; limit: number }[]) => readTool.execute("read", { path: "target.txt", windows } as never, undefined, undefined, context);
+	const beyond = { offset: 2501, limit: 1 };
+	const merged = await read([{ offset: 10, limit: 5 }, beyond, { offset: 100, limit: 3 }]);
 	assert.equal(merged.details.disposition, "succeeded");
 	const mergedText = merged.content[0]?.text ?? "";
 	assert.match(mergedText, /-- windows 1: 10-14 --/);
-	assert.match(mergedText, /-- windows 2: 100-102 --/);
+	assert.match(mergedText, /-- windows 3: 100-102 --/);
+	assert.match(mergedText, /window 2 starts at 2501, beyond EOF \(2500 lines\); skipped/);
 	const lineTwelve = /^(12#[A-Za-z0-9_-]{3}):line 12$/m.exec(mergedText)?.[1];
 	const lineHundredOne = /^(101#[A-Za-z0-9_-]{3}):line 101$/m.exec(mergedText)?.[1];
 	assert.ok(lineTwelve && lineHundredOne);
 
-	const oversized = await readTool.execute("read", { path: "target.txt", windows: [{ offset: 1, limit: 1200 }, { offset: 1300, limit: 1200 }] } as never, undefined, undefined, context);
+	const outside = await read([beyond, { offset: 3000, limit: 10 }]);
+	assert.equal(outside.details.error?.code, "range");
+	assert.equal(outside.details.error?.requestedOffset, 2501);
+	assert.equal(outside.details.error?.totalLines, 2500);
+	assert.equal(outside.details.proofId, undefined);
+	const invalid = await read([{ offset: 1, limit: 1 }, { ...beyond, limit: 0 }]);
+	assert.equal(invalid.details.error?.code, "invalid");
+	const oversized = await read([{ offset: 1, limit: 1200 }, { offset: 1300, limit: 1200 }]);
 	assert.equal(oversized.details.disposition, "rejected");
 	const oversizedText = oversized.content[0]?.text ?? "";
 	assert.match(oversizedText, /^Merged windows require 2400 lines; shared limit is 2000\. No source text or proof was returned\./);
@@ -1812,7 +1904,7 @@ test("disjoint changes recover all missing ranges before an explicit batch retry
 	const { registeredTools } = await registerExtensionForTest();
 	const search = registeredTools.get(HLEDIT_SEARCH_ANCHORS_TOOL)!;
 	const apply = registeredTools.get(HLEDIT_APPLY_FILE_CHANGES_TOOL)!;
-	const directory = await mkdtemp(join(process.cwd(), ".batch-recovery-"));
+	const directory = await mkdtemp(join(tmpdir(), ".batch-recovery-"));
 	t.after(() => rm(directory, { recursive: true, force: true }));
 	const original = Array.from({ length: 1600 }, (_, i) => `row-${i + 1}`);
 	const target = join(directory, "target.txt");
@@ -1836,7 +1928,7 @@ test("disjoint changes recover all missing ranges before an explicit batch retry
 
 
 test("historical ranges never consume inserted or replaced interior lines, but surviving targets still work", async (t) => {
-	const directory = await mkdtemp(join(process.cwd(), ".hledit-epoch-ranges-"));
+	const directory = await mkdtemp(join(tmpdir(), ".hledit-epoch-ranges-"));
 	t.after(() => rm(directory, { recursive: true, force: true }));
 	const { registeredTools } = await registerExtensionForTest();
 	const call = (name: string, params: unknown) => registeredTools.get(name)!.execute("epoch", params as never, undefined, undefined, { cwd: directory });

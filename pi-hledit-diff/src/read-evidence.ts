@@ -7,7 +7,7 @@ import { fileChangeReference, isInsertChange, type HleditBatchReadProof } from "
 import { parseAnchorContext, parseUpdatedAnchorSpans } from "./post-edit-context.ts";
 import { nextProofId } from "./proof-id.ts";
 import { parseHleditReadMetadata, parseRecoveredReads } from "./read-result.ts";
-import { parseWindowsReadMetadata } from "./read-windows.ts";
+import { canProveWindows, parseWindowsReadMetadata } from "./read-windows.ts";
 import {
 	isIntegerAtLeast,
 	isRawRevision,
@@ -419,7 +419,7 @@ export function formatReadProofFailure(path: string, failure: ReadProofFailure):
 	}
 	if (!failure.suggestedReadRange && failure.reportedMissingLines.length === 0) {
 		lines.push(failure.code === "invalid_proof_id"
-			? `Call read for ${JSON.stringify(path)} to obtain a proof for this target, then review its anchors before submitting a new batch.`
+			? `If you lack the original complete proof_id for these anchors, call read for ${JSON.stringify(path)} and review the new anchors before submitting a new batch.`
 			: "Correct the request anchors and range before retrying; a targeted read cannot be determined from this request.");
 		return lines.join("\n");
 	}
@@ -497,6 +497,10 @@ export class ReadEvidenceStore {
 		const fail = (code: ReadProofFailure["code"], message: string): ReadProofSelection => ({ failure: { code, message, reportedMissingLines: [] } });
 		const proofOwner = proofId !== undefined ? this.state.owner(proofId) : path;
 		if (proofOwner !== path) {
+			// [喵喵喵]: 仅在精确查找失败后提示漏抄序号；历史 id 不受当前生成格式约束。
+			if (!proofOwner && proofId && /^[A-Za-z0-9_-]{16}\.?$/.test(proofId)) {
+				return fail("invalid_proof_id", "The proof_id looks incomplete. Copy the entire value from the same read or edit result, including the dot and sequence number. Do not guess the suffix.");
+			}
 			return fail("invalid_proof_id", proofOwner
 				? `proof_id ${proofId} was issued for ${JSON.stringify(proofOwner)}, not ${JSON.stringify(path)}. Obtain a proof for the target file.`
 				: `proof_id ${proofId} is unknown or expired on this branch. Obtain fresh target evidence; do not pair old anchors with a different proof.`);
@@ -568,7 +572,7 @@ export class ReadEvidenceStore {
 		if (isAnchoredReadTool(toolName)) {
 			if (details.windowsRead !== undefined) {
 				const read = parseWindowsReadMetadata(details.windowsRead);
-				if (read && !read.truncated && details.disposition === "succeeded" && typeof details.proofId === "string") {
+				if (read && canProveWindows(read) && details.disposition === "succeeded" && typeof details.proofId === "string") {
 					this.state.read(path, read.revision, read.windows.flatMap((window) => window.lines), details.proofId, read.totalLines);
 				} else if (read && this.state.get(path)?.current.revision !== read.revision) this.invalidate(path);
 				else this.state.touch(path);

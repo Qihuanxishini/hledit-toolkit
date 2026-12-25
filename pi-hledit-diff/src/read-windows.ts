@@ -147,12 +147,18 @@ export function readWindowsResult(run: HleditRun, request: WindowsRequest): Text
 		code: "invalid_read_response", message: "Invalid read-windows metadata.",
 	});
 	const proofId = canProveWindows(read) ? nextProofId() : undefined;
+	const truncatedSource = read.windows.some((window) => window.lines.some((line) => line.textTruncated));
 	return {
 		content: [{ type: "text", text: formatWindowsRead(read, proofId) }],
 		details: {
 			disposition: proofId ? "succeeded" : "rejected",
 			path: request.path, windowsRead: read,
-			...(proofId ? { proofId } : { error: { code: "incomplete_windows", message: "Read windows exceeded the shared budget; no proof was created." } }),
+			...(proofId ? { proofId } : { error: {
+				code: "incomplete_windows",
+				message: truncatedSource
+					? "Source line text was truncated; no proof was created."
+					: "Read windows exceeded the shared budget; no proof was created.",
+			} }),
 		},
 	};
 }

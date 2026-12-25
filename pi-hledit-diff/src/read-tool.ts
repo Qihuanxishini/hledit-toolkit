@@ -67,7 +67,9 @@ export function createAnchoredReadTool(cwd: string, evidence: ReadEvidenceStore,
 					signal?.throwIfAborted();
 					const failure = nativeReadFailure(path, cause);
 					if (!failure) throw cause;
-					return { ...failure, isError: true, structuredContent: failure.content[0]!.text };
+					const details = { ...failure.details, evidencePath };
+					evidence.updateFromToolResult(HLEDIT_READ_TOOL, details, ctx.cwd);
+					return { ...failure, details, isError: true, structuredContent: failure.content[0]!.text };
 				}
 				const details = { ...result.details, disposition: "succeeded" as const, path, evidencePath, evidenceDropped: true as const };
 				evidence.updateFromToolResult(HLEDIT_READ_TOOL, details, ctx.cwd);

@@ -202,6 +202,8 @@ test("feedback recovery diagnostics preserve safety and give actionable next ste
 			assert.equal(result.details.error?.code, "incomplete_windows");
 			assert.equal(result.details.proofId, undefined);
 		}
+		assert.match(disjoint.details.error?.message ?? "", /exceeded the shared budget/);
+		assert.match(single.details.error?.message ?? "", /Source line text was truncated; no proof was created/);
 	});
 
 	await t.test("search labels distinguish file totals from the offset window, including empty windows", async () => {
@@ -1224,9 +1226,10 @@ test("a failed recovery read surfaces the read error instead of a proof gap", as
 	assert.equal(apply.details.recoveryReadError?.error?.code, "io");
 	assert.match(apply.content[0]?.text ?? "", /Resolve the read error below before resubmitting/);
 	assert.match(apply.content[0]!.text, /Relocate the target and obtain fresh anchors/);
+	const missingRead = await registeredTools.get("read")!.execute("missing", { path: target } as never, undefined, undefined, context);
 	for (const result of [
 		apply,
-		await registeredTools.get("read")!.execute("missing", { path: target } as never, undefined, undefined, context),
+		missingRead,
 		await readTool.execute("missing", { path: target, windows: [{ offset: 1, limit: 1 }, { offset: 3, limit: 1 }] } as never, undefined, undefined, context),
 		await registeredTools.get(HLEDIT_SEARCH_ANCHORS_TOOL)!.execute("missing", { path: target, pattern: "one" } as never, undefined, undefined, context),
 	]) {
@@ -1237,6 +1240,13 @@ test("a failed recovery read surfaces the read error instead of a proof gap", as
 		assert.match(text, /List the parent directory or search for the file name.*do not repeat the same missing path/);
 		assert.doesNotMatch(text, /Remaining read windows|Call read\(/i);
 	}
+	assert.equal(missingRead.details.evidenceVersion, 2);
+	const files = { read: new Set([target]), edited: new Set<string>() };
+	recordAnchoredFileOperations([
+		{ role: "assistant", content: [{ type: "toolCall", id: "missing-read", name: "read", arguments: { path: target } }] },
+		{ role: "toolResult", toolCallId: "missing-read", toolName: "read", details: missingRead.details },
+	], files);
+	assert.deepEqual([...files.read], []);
 });
 
 test("multi-page proof continuation completes without rereading the payload", async (t) => {

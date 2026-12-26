@@ -1,4 +1,4 @@
-import { isAnchoredEditTool, isAnchoredReadTool } from "./active-tools.ts";
+import { isAnchoredReadTool, isAnchoredResult } from "./active-tools.ts";
 import { parseRecoveredReads } from "./read-result.ts";
 import { parseWindowsReadMetadata } from "./read-windows.ts";
 
@@ -14,11 +14,9 @@ const asRecord = (value: unknown): RecordValue | undefined =>
 
 function anchoredResult(message: RecordValue): RecordValue | undefined {
 	const name = message.toolName;
-	if (message.role !== "toolResult" || typeof name !== "string"
-		|| (!isAnchoredReadTool(name) && !isAnchoredEditTool(name))) return undefined;
+	if (message.role !== "toolResult" || typeof name !== "string") return undefined;
 	const details = asRecord(message.details);
-	if (!details || ((name === "read" || name === "edit") && details.evidenceVersion !== 2)) return undefined;
-	return details;
+	return details && isAnchoredResult(name, details) ? details : undefined;
 }
 
 function recordResult(name: string, details: RecordValue, fileOps: AnchoredCompactionFileOps): void {

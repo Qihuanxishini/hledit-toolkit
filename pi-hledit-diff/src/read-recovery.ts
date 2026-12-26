@@ -1,9 +1,9 @@
-import { buildReadArgs, formatReadCall, MAX_READ_LIMIT, suggestedReadWindow } from "./read-args.ts";
+import { buildReadArgs, formatReadCall, MAX_READ_LIMIT } from "./read-args.ts";
 import {
 	formatReadProofDiagnosis,
 	lineRangeDescription,
 	readProofFailureContext,
-	type ReadProofFailure,
+	type RecoverableReadProofFailure,
 } from "./read-evidence.ts";
 import type { HleditReadRunner } from "./read-transaction.ts";
 import { formatReadMetadata, readAnchorsResult } from "./read-result.ts";
@@ -24,25 +24,20 @@ export const MAX_RECOVERY_PAGES = 4;
 export const MAX_RECOVERY_TEXT_BYTES = 96 * 1024;
 
 export type ReadProofRecoveryRequest = {
-	failure: ReadProofFailure;
+	failure: RecoverableReadProofFailure;
 	path: string;
 	evidencePath: string;
 	cwd: string;
 	signal: AbortSignal | undefined;
 	run: HleditReadRunner;
-	requiredLastLine?: number;
-	requiredRanges?: Array<{ start: number; end: number }>;
 	canRetain?: (reads: readonly HleditReadMetadata[], proofId: string) => boolean;
 };
 
-// failure 没给出目标区间时无处可读（例如锚点行号本身不可用），交回调用方走普通拒绝。
-export async function recoverMissingReadProof(request: ReadProofRecoveryRequest): Promise<TextResult | undefined> {
+export async function recoverMissingReadProof(request: ReadProofRecoveryRequest): Promise<TextResult> {
 	const { failure, path, evidencePath, cwd, signal, run } = request;
-	const fallback = failure.suggestedReadRange;
-	if (!failure.recoveryRanges?.length && !fallback) return undefined;
-	const fallbackWindow = fallback && suggestedReadWindow(fallback.start, fallback.end);
-	const pending = (failure.recoveryRanges ?? (fallbackWindow ? [{ start: fallbackWindow.offset, end: fallbackWindow.lastLine }] : []))
-		.map((range) => ({ ...range }));
+	const pending = failure.recoveryRanges.map((range) => ({ ...range }));
+	// [喵喵喵]: 必需范围已按行号合并排序；确认窗口可越过 EOF，实际目标不可越界。
+	const requiredLastLine = failure.requiredRanges.at(-1)!.end;
 
 	const diagnosis = formatReadProofDiagnosis(failure);
 	const failureContext = readProofFailureContext(failure);
@@ -77,7 +72,7 @@ export async function recoverMissingReadProof(request: ReadProofRecoveryRequest)
 			details: {
 				...rejected.details,
 				...(proofId ? { proofId } : {}),
-				...(request.requiredRanges ? { recoveryRequiredRanges: request.requiredRanges } : {}),
+				recoveryRequiredRanges: failure.requiredRanges,
 				...(reads.length > 0 ? { recoveredReads: [...reads] } : {}),
 				...extraDetails,
 			},
@@ -146,9 +141,7 @@ export async function recoverMissingReadProof(request: ReadProofRecoveryRequest)
 			], "relocate_target");
 		}
 		expectedRevision = recoveredRead.revision;
-		const requiredLastLine = request.requiredLastLine ?? failure.proofGap?.requiredEnd;
-		// [喵喵喵]: 上下文窗口可越过 EOF，只有实际消费或依附的目标越界才终止恢复。
-		if (requiredLastLine !== undefined && requiredLastLine > recoveredRead.actual.totalLines) {
+		if (requiredLastLine > recoveredRead.actual.totalLines) {
 			return recoveryResult("proof_recovery_read_failed", "The requested source range extends beyond the current file.", [
 				`The requested target ends at line ${requiredLastLine}, but the file has ${recoveredRead.actual.totalLines} lines. Stop this recovery plan; do not resubmit the same batch. Relocate the intended target and obtain fresh anchors within the current file.`,
 			], "relocate_target");

@@ -7,9 +7,10 @@ import {
 
 const AVAILABLE = ["read", "read_windows", "hledit_search_anchors", "edit"];
 
-test("preferAnchoredEditingTools removes retired tools and preserves unrelated tools", () => {
-	assert.deepEqual(preferAnchoredEditingTools(["read", "edit", "hledit", "bash"], AVAILABLE), [
-		"read", "edit", "bash", HLEDIT_READ_ANCHORS_TOOL, HLEDIT_SEARCH_ANCHORS_TOOL,
+test("preferAnchoredEditingTools preserves existing tools even if they use retired names", () => {
+	const active = ["read", "edit", "hledit", "bash", "hledit_read_anchors", "hledit_apply_file_changes"];
+	assert.deepEqual(preferAnchoredEditingTools(active, [...AVAILABLE, ...active]), [
+		...active, HLEDIT_READ_ANCHORS_TOOL, HLEDIT_SEARCH_ANCHORS_TOOL,
 	]);
 });
 

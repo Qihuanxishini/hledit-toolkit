@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "sourceSha256": "90e6e8538deb69973ce5c3d20799e9989ba83da0e35cfbfc302d20d698b4b789",
-  "binarySha256": "7ad92d9d1000148e04331c10a7649caf70d4a86639425c000171a0167a65e64e",
+  "sourceSha256": "9df399b81f77bf1bb29470bf6b0be62d913079dd92e5df4bcf5f178c99d21fbc",
+  "binarySha256": "89f8a483ee79917a3eb3574c85f4e3db45d518b6918b0914a27299ef3a8619f0",
   "licensesSha256": "b5ba2e832339ada7c5f4220555f317b5ec97d5509aba84b45e849134b60b818f",
   "rustc": "rustc 1.98.0 (88d9e12ae 2026-08-18)",
   "target": "x86_64-pc-windows-msvc"

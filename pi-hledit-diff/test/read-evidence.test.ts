@@ -104,14 +104,17 @@ test("ReadEvidenceStore merges unfiltered windows from the same revision", () =>
 			anchors: ["2#AAA", "3#AAB", "4#AAC", "5#AAD"],
 		},
 	});
-	// Phase 4.1：成功 selection 返回每个消费行的行号/锚点/文本，供护栏与 change preview 使用。
 	assert.ok("proof" in selection);
-	assert.deepEqual([...selection.consumedLines.values()], [
-		{ line: 2, anchor: "2#AAA", text: "line 2" },
-		{ line: 3, anchor: "3#AAB", text: "line 3" },
-		{ line: 4, anchor: "4#AAC", text: "line 4" },
-		{ line: 5, anchor: "5#AAD", text: "line 5" },
+	assert.deepEqual([...selection.consumedLines], [
+		[2, { anchor: "2#AAA", text: "line 2" }],
+		[3, { anchor: "3#AAB", text: "line 3" }],
+		[4, { anchor: "4#AAC", text: "line 4" }],
+		[5, { anchor: "5#AAD", text: "line 5" }],
 	]);
+	const subset = store.selectProof(PATH, replaceRange("3#AAB", "3#AAB"));
+	assert.ok("proof" in subset);
+	assert.deepEqual([...subset.consumedLines.keys()], [3]);
+	assert.equal(subset.consumedLines.get(3), selection.consumedLines.get(3));
 });
 
 test("ReadEvidenceStore discards prior windows when revision changes", () => {
@@ -121,7 +124,8 @@ test("ReadEvidenceStore discards prior windows when revision changes", () => {
 
 	const selection = store.selectProof(PATH, replaceRange("1#AAA", "2#BBB"));
 	assert.ok("failure" in selection);
-	assert.deepEqual(selection.failure.reportedMissingLines, [1]);
+	assert.equal(selection.failure.code, "insufficient_read_proof");
+	assert.deepEqual(selection.failure.recoveryRanges, [{ start: 1, end: 1 }]);
 });
 
 test("search rows establish partial proof without bridging gaps", () => {
@@ -141,12 +145,12 @@ test("search rows establish partial proof without bridging gaps", () => {
 	const spanningSelection = store.selectProof(PATH, replaceRange("2#AAB", "5#AAE"));
 	assert.ok("failure" in spanningSelection);
 	assert.equal(spanningSelection.failure.code, "insufficient_read_proof");
-	assert.deepEqual(spanningSelection.failure.reportedMissingLines, [3, 4]);
+	assert.deepEqual(spanningSelection.failure.recoveryRanges, [{ start: 3, end: 4 }]);
 
 	const mismatchedAnchor = store.selectProof(PATH, replaceRange("2#ZZZ", "2#ZZZ"));
 	assert.ok("failure" in mismatchedAnchor);
 	assert.equal(mismatchedAnchor.failure.code, "insufficient_read_proof");
-	assert.deepEqual(mismatchedAnchor.failure.reportedMissingLines, [2]);
+	assert.equal(mismatchedAnchor.failure.anchorMismatch?.line, 2);
 });
 
 // 同一物理行可被多个 change 引用；每个提交锚点都必须独立验证，不能按行号覆盖。
@@ -159,7 +163,8 @@ test("proof validation checks every endpoint submitted for the same line", () =>
 		{ operation: "insert_after", anchor: "2#AAB", lines: ["after"] },
 	]);
 	assert.ok("failure" in selection);
-	assert.deepEqual(selection.failure.reportedMissingLines, [2]);
+	assert.equal(selection.failure.code, "insufficient_read_proof");
+	assert.equal(selection.failure.anchorMismatch?.line, 2);
 	assert.match(formatReadProofFailure("target.txt", selection.failure), /NOT WRITTEN — changes\[0\]\.anchors\[0\] mismatch: 2#ZZZ\. Check the intended source/);
 	assert.deepEqual(selection.failure.recoveryRanges, [{ start: 1, end: 4 }]);
 });
@@ -187,7 +192,8 @@ test("search pagination records complete rows but excludes text-truncated rows",
 	assert.ok("proof" in store.selectProof(PATH, replaceRange("4#AAD", "4#AAD")));
 	const truncatedSelection = store.selectProof(PATH, replaceRange("5#AAE", "5#AAE"));
 	assert.ok("failure" in truncatedSelection);
-	assert.deepEqual(truncatedSelection.failure.reportedMissingLines, [5]);
+	assert.equal(truncatedSelection.failure.code, "insufficient_read_proof");
+	assert.deepEqual(truncatedSelection.failure.recoveryRanges, [{ start: 5, end: 5 }]);
 
 	store.recordRead(PATH, readMetadata(REVISION_A, [{ line: 6, anchor: "6#AAF" }]));
 	store.recordRead(PATH, readMetadata(REVISION_A, [
@@ -209,7 +215,8 @@ test("empty search reads keep same-revision proof and drop proof once the revisi
 	assert.equal(store.getProofId(PATH), undefined);
 	const selection = store.selectProof(PATH, replaceRange("1#AAA", "1#AAA"));
 	assert.ok("failure" in selection);
-	assert.deepEqual(selection.failure.reportedMissingLines, [1]);
+	assert.equal(selection.failure.code, "insufficient_read_proof");
+	assert.deepEqual(selection.failure.recoveryRanges, [{ start: 1, end: 1 }]);
 });
 
 test("every proof id issued for the current revision stays valid until the revision changes", () => {
@@ -243,7 +250,7 @@ test("oversized ranges fail without enumerating every requested line", () => {
 	const selection = store.selectProof(PATH, replaceRange("1#AAA", "9007199254740991#BBB"));
 	assert.ok("failure" in selection);
 	assert.equal(selection.failure.code, "evidence_capacity_exceeded");
-	assert.deepEqual(selection.failure.reportedMissingLines, []);
+	assert.equal("recoveryRanges" in selection.failure, false);
 	assert.equal(selection.failure.proofGap, undefined);
 	const guidance = formatReadProofFailure("target.txt", selection.failure);
 	assert.match(guidance, /Reading more cannot make it fit/);
@@ -299,7 +306,8 @@ test("proof failure guidance covers the complete first missing range", () => {
 		{ operation: "replace", start_anchor: "387#BBB", end_anchor: "415#CCC", lines: ["section"] },
 	]);
 	assert.ok("failure" in selection);
-	assert.deepEqual(selection.failure.reportedMissingLines, Array.from({ length: 20 }, (_, index) => index + 387));
+	assert.equal(selection.failure.code, "insufficient_read_proof");
+	assert.deepEqual(selection.failure.recoveryRanges, [{ start: 387, end: 415 }]);
 	assert.deepEqual(selection.failure.proofGap, {
 		start: 387,
 		end: 415,
@@ -325,6 +333,7 @@ test("proof guidance covers every unresolved gap in the affected change", () => 
 
 	const selection = store.selectProof(PATH, replaceRange("1#AAA", "20#AAC"));
 	assert.ok("failure" in selection);
+	assert.equal(selection.failure.code, "insufficient_read_proof");
 	assert.deepEqual(selection.failure.proofGap, {
 		start: 2,
 		end: 9,
@@ -346,6 +355,8 @@ test("proof gap keeps the original change number when changes are out of file or
 	]);
 
 	assert.ok("failure" in selection);
+	assert.equal(selection.failure.code, "insufficient_read_proof");
+	assert.deepEqual(selection.failure.requiredRanges, [{ start: 1, end: 9 }, { start: 10, end: 20 }]);
 	assert.deepEqual(selection.failure.proofGap, {
 		start: 1,
 		end: 9,
@@ -355,7 +366,7 @@ test("proof gap keeps the original change number when changes are out of file or
 		requiredStart: 1,
 		requiredEnd: 9,
 	});
-	assert.deepEqual(selection.failure.reportedMissingLines, Array.from({ length: 9 }, (_, index) => index + 1));
+	assert.deepEqual(selection.failure.recoveryRanges, [{ start: 1, end: 20 }]);
 	assert.deepEqual(selection.failure.suggestedReadRange, { start: 1, end: 9 });
 });
 
@@ -367,6 +378,7 @@ test("proof recovery prefers a spanning range over a boundary insert", () => {
 	]);
 
 	assert.ok("failure" in selection);
+	assert.equal(selection.failure.code, "insufficient_read_proof");
 	assert.deepEqual(selection.failure.proofGap, {
 		start: 2,
 		end: 5,
@@ -376,7 +388,7 @@ test("proof recovery prefers a spanning range over a boundary insert", () => {
 		requiredStart: 2,
 		requiredEnd: 5,
 	});
-	assert.deepEqual(selection.failure.reportedMissingLines, [2, 3, 4, 5]);
+	assert.deepEqual(selection.failure.requiredRanges, [{ start: 2, end: 5 }]);
 	assert.deepEqual(selection.failure.suggestedReadRange, { start: 2, end: 5 });
 });
 
@@ -624,8 +636,8 @@ test("branch restoration replays only tool results present on the current branch
 		type: "message",
 		message: {
 			role: "toolResult",
-			toolName: "hledit_read_anchors",
-			details: { disposition: "succeeded", evidencePath: PATH, read },
+			toolName: HLEDIT_READ_ANCHORS_TOOL,
+			details: { evidenceVersion: 2, disposition: "succeeded", evidencePath: PATH, proofId: "read-proof", read },
 		},
 	};
 	const failedReadEntry = {
@@ -633,7 +645,7 @@ test("branch restoration replays only tool results present on the current branch
 		message: {
 			role: "toolResult",
 			toolName: HLEDIT_READ_ANCHORS_TOOL,
-			details: { disposition: "rejected", evidencePath: PATH, error: { code: "range", message: "outside file" } },
+			details: { evidenceVersion: 2, disposition: "rejected", evidencePath: PATH, error: { code: "range", message: "outside file" } },
 		},
 	};
 	const store = new ReadEvidenceStore();
@@ -652,8 +664,8 @@ test("branch restoration replays only tool results present on the current branch
 					type: "message",
 					message: {
 						role: "toolResult",
-						toolName: "hledit_apply_file_changes",
-						details: applyDetails("outcome_unknown"),
+						toolName: HLEDIT_APPLY_FILE_CHANGES_TOOL,
+						details: applyDetails("outcome_unknown", { evidenceVersion: 2 }),
 					},
 				},
 			],
@@ -689,8 +701,9 @@ test("branch restoration replays targeted proof recovered by a rejected apply", 
 				type: "message",
 				message: {
 					role: "toolResult",
-					toolName: "hledit_apply_file_changes",
+					toolName: HLEDIT_APPLY_FILE_CHANGES_TOOL,
 					details: applyDetails("rejected", {
+						evidenceVersion: 2, proofId: "recovery-proof",
 						path: "target.txt",
 						error: { code: "insufficient_read_proof", message: "read recovered" },
 						recoveredReads: [recoveredRead],
@@ -700,7 +713,7 @@ test("branch restoration replays targeted proof recovered by a rejected apply", 
 		},
 	} as never);
 
-	assertProofSelection(store.selectProof(PATH, [{ operation: "insert_after", anchor: "2#BBB", lines: ["next"] }]), {
+	assertProofSelection(store.selectProof(PATH, [{ operation: "insert_after", anchor: "2#BBB", lines: ["next"] }], "recovery-proof"), {
 		proof: { revision: REVISION_A, anchors: ["2#BBB"] },
 	});
 });
@@ -717,6 +730,7 @@ test("malformed recovered reads do not restore proof", () => {
 					role: "toolResult",
 					toolName: HLEDIT_APPLY_FILE_CHANGES_TOOL,
 					details: applyDetails("rejected", {
+						evidenceVersion: 2, proofId: "recovery-proof",
 						path: "target.txt",
 						error: { code: "insufficient_read_proof", message: "malformed" },
 						recoveredReads: [{ ...recoveredRead, lines: [{}] }],
@@ -1134,42 +1148,31 @@ test("consumed historical identity stays revoked across delayed token reuse", ()
 	assert.ok("proof" in store.selectProof(PATH, [{ operation: "insert_after", anchor: originalAnchor, lines: ["x"] }]));
 });
 
-test("legacy apply history expires ambiguous proof instead of inventing new generations", () => {
-	const reusedAnchor = computeAnchorTag(2, "needle");
-	const shiftedAnchor = computeAnchorTag(3, "needle");
-	const read = readMetadata(REVISION_A, [
-		{ line: 1, anchor: computeAnchorTag(1, "before"), text: "before" },
-		{ line: 2, anchor: reusedAnchor, text: "needle" },
-		{ line: 3, anchor: computeAnchorTag(3, "after"), text: "after" },
-	], { truncated: true });
-	const apply = applyDetails("succeeded", {
-		revision: REVISION_B,
-		editDeltas: [{ oldStart: 2, oldEnd: 1, delta: 1 }],
-		updatedAnchorSpans: [{
-			lines: [
-				{ line: 2, anchor: reusedAnchor, text: "needle", textTruncated: false },
-				{ line: 3, anchor: shiftedAnchor, text: "needle", textTruncated: false },
-			],
-			offset: 2,
-			limit: 2,
-			desiredLimit: 2,
-			truncated: false,
-		}],
+test("branch restoration ignores retired names and non-v2 events without reviving or invalidating evidence", () => {
+	const read = readMetadata(REVISION_A, [{ line: 1, anchor: "1#AAA" }], { totalLines: 1 });
+	const entry = (toolName: string, details: Record<string, unknown>) => ({
+		type: "message", message: { role: "toolResult", toolName, details },
 	});
 	const store = new ReadEvidenceStore();
-	store.restoreFromBranch({
-		cwd: "/workspace",
-		sessionManager: {
-			getBranch: () => [
-				{ type: "message", message: { role: "toolResult", toolName: "hledit_read_anchors", details: { disposition: "succeeded", evidencePath: PATH, read } } },
-				{ type: "message", message: { role: "toolResult", toolName: "hledit_apply_file_changes", details: apply } },
-			],
-		},
+	const restore = (...entries: ReturnType<typeof entry>[]) => store.restoreFromBranch({
+		cwd: "/workspace", sessionManager: { getBranch: () => entries },
 	} as never);
-
-	const selection = store.selectProof(PATH, [{ operation: "insert_after", anchor: reusedAnchor, lines: ["x"] }]);
-	assert.ok("failure" in selection);
-	assert.equal(store.getProofId(PATH), undefined);
+	const details = { disposition: "succeeded", evidencePath: PATH, proofId: "read-proof", read };
+	const current = { ...details, evidenceVersion: 2 };
+	for (const ignored of [
+		entry("hledit_read_anchors", current),
+		entry(HLEDIT_READ_ANCHORS_TOOL, details),
+		entry("hledit_search_anchors", { ...details, evidenceVersion: 1 }),
+	]) {
+		restore(ignored);
+		assert.equal(store.getProofId(PATH), undefined);
+	}
+	restore(
+		entry("read", current),
+		entry("hledit_apply_file_changes", applyDetails("outcome_unknown", { evidenceVersion: 2 })),
+		entry("edit", applyDetails("outcome_unknown")),
+	);
+	assert.equal(store.getProofId(PATH), "read-proof");
 });
 
 test("a differing currentRevision invalidates evidence while a same-revision rejection preserves it", () => {
@@ -1321,7 +1324,7 @@ test("session record overflow evicts whole files deterministically in tool-resul
 				message: {
 					role: "toolResult",
 					toolName: HLEDIT_READ_ANCHORS_TOOL,
-					details: { disposition: "succeeded", evidencePath: entry.path, read: entry.read },
+					details: { evidenceVersion: 2, disposition: "succeeded", evidencePath: entry.path, read: entry.read },
 				},
 			})),
 		},
@@ -1364,7 +1367,7 @@ test("branch restoration starts session usage accounting from zero", () => {
 				message: {
 					role: "toolResult",
 					toolName: HLEDIT_READ_ANCHORS_TOOL,
-					details: { disposition: "succeeded", evidencePath: restoredPath, read: restoredRead },
+					details: { evidenceVersion: 2, disposition: "succeeded", evidencePath: restoredPath, read: restoredRead },
 				},
 			}],
 		},

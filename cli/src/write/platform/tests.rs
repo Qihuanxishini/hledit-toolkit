@@ -202,10 +202,7 @@ fn preserves_target_and_temporary_dacl_and_ads() {
         let stream = PathBuf::from(format!("{}:reviewData", target.display()));
         fs::write(&stream, "sentinel").unwrap();
         let prepared = Prepared::prepare(&target, b"new").unwrap();
-        assert_eq!(
-            comparable(&dacl(prepared.temp.as_ref().unwrap())),
-            comparable(&before)
-        );
+        assert_eq!(comparable(&dacl(&prepared.temp)), comparable(&before));
         prepared.commit().unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert_eq!(comparable(&dacl(&target)), comparable(&before));
@@ -219,7 +216,7 @@ fn partial_failure_restores_without_overwriting_and_retains_unknown_materials() 
     for occupied in [false, true] {
         let (dir, target) = fixture();
         let prepared = Prepared::prepare(&target, b"new").unwrap();
-        let candidate = prepared.temp.as_ref().unwrap().to_path_buf();
+        let candidate = prepared.temp.to_path_buf();
         let mut backup_path = PathBuf::new();
         let result = prepared.commit_using(|candidate, target| {
             replace_with(candidate, target, |target, candidate, backup| {
@@ -261,7 +258,7 @@ fn partial_failure_restores_without_overwriting_and_retains_unknown_materials() 
 fn undocumented_failure_with_missing_target_retains_both_files() {
     let (_dir, target) = fixture();
     let prepared = Prepared::prepare(&target, b"new").unwrap();
-    let candidate = prepared.temp.as_ref().unwrap().to_path_buf();
+    let candidate = prepared.temp.to_path_buf();
     let mut backup_path = PathBuf::new();
     let result = prepared.commit_using(|candidate, target| {
         replace_with(candidate, target, |target, _, backup| {

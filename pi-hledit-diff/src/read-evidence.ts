@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
-import { isAnchoredEditTool, isAnchoredReadTool } from "./active-tools.ts";
+import { HLEDIT_APPLY_FILE_CHANGES_TOOL, isAnchoredReadTool, isAnchoredResult } from "./active-tools.ts";
 import { lineFromAnchor } from "./anchor.ts";
 import { fileChangeReference, isInsertChange, type HleditBatchReadProof } from "./file-changes.ts";
 import { parseAnchorContext, parseUpdatedAnchorSpans } from "./post-edit-context.ts";
@@ -40,12 +40,11 @@ type RequestedEndpointAnchor = {
 	anchorIndex: 0 | 1;
 	changeNumber: number;
 	reference: string;
-	operation: FileChangeOperation;
 };
 
 export type ReadProofGap = ReadProofLineRange & {
 	changeNumber: number;
-	reference?: string;
+	reference: string;
 	operation: FileChangeOperation;
 	requiredStart: number;
 	requiredEnd: number;
@@ -56,31 +55,35 @@ export type RenamedAnchor = {
 	current: string;
 };
 
-export type ReadProofFailure = {
-	code: "insufficient_read_proof" | "invalid_proof_id" | "evidence_capacity_exceeded" | "read_evidence_evicted"
-		| "invalid_anchor_range" | "target_consumed" | "target_changed" | "proof_source_unavailable";
+type ProofDiagnosis = {
 	message: string;
-	reportedMissingLines: number[];
-	suggestedReadRange?: ReadProofLineRange;
 	proofGap?: ReadProofGap;
 	anchorMismatch?: { field: string; requested: string; line: number };
 	proofIdIssue?: HleditErrorMetadata["proofIdIssue"];
-	recoveryRanges?: ReadProofLineRange[];
+};
+
+type EvidenceProofFailure = ProofDiagnosis & {
+	suggestedReadRange: ReadProofLineRange;
+	recoveryRanges: ReadProofLineRange[];
+};
+
+export type RecoverableReadProofFailure = EvidenceProofFailure & {
+	code: "insufficient_read_proof";
+	requiredRanges: ReadProofLineRange[];
 	recoveryRevision?: string;
 };
 
-// 本次修改实际消费或依附的、同 revision 完整读取行；只用于插件内部的护栏与
-// change preview，不进入公开工具 schema。
-export type ConsumedEvidenceLine = {
-	line: number;
-	anchor: string;
-	text: string;
-};
+type ProofRejectionCode = "invalid_proof_id" | "evidence_capacity_exceeded" | "invalid_anchor_range"
+	| "target_consumed" | "target_changed" | "proof_source_unavailable";
+export type ReadProofFailure =
+	| (ProofDiagnosis & { code: ProofRejectionCode })
+	| (EvidenceProofFailure & { code: "read_evidence_evicted" })
+	| RecoverableReadProofFailure;
 
 export type ReadProofSelection =
 	| {
 		proof: HleditBatchReadProof;
-		consumedLines: Map<number, ConsumedEvidenceLine>;
+		consumedLines: ReadonlyMap<number, EvidenceLine>;
 		normalizedChanges?: FileChangeParams["changes"];
 		renamedAnchors?: RenamedAnchor[];
 	}
@@ -102,8 +105,6 @@ type RequestedChangeEvidence = {
 	endpointAnchors: RequestedEndpointAnchor[];
 };
 
-const MAX_REPORTED_MISSING_LINES = 20;
-
 // [喵喵喵]: 这些失败码意味着目标已随编辑漂移，出路是重新定位目标行，补读原坐标也无法授权。
 const RELOCATE_TARGET_FAILURE_CODES: ReadonlySet<string> = new Set([
 	"target_consumed",
@@ -122,22 +123,22 @@ function requestedChangeEvidence(changes: FileChangeParams["changes"]): Requeste
 			const line = lineFromAnchor(change.anchor);
 			if (line === undefined) return undefined;
 			sourceRanges.push({ start: line, end: line, changeNumber, reference, operation: change.operation });
-			endpointAnchors.push({ line, anchor: change.anchor, anchorIndex: 0, changeNumber, reference, operation: change.operation });
+			endpointAnchors.push({ line, anchor: change.anchor, anchorIndex: 0, changeNumber, reference });
 			continue;
 		}
 
 		const start = lineFromAnchor(change.start_anchor);
-		const end = lineFromAnchor(change.end_anchor);
+		const sameAnchor = change.end_anchor === change.start_anchor;
+		const end = sameAnchor ? start : lineFromAnchor(change.end_anchor);
 		if (start === undefined || end === undefined || start > end) return undefined;
 		sourceRanges.push({ start, end, changeNumber, reference, operation: change.operation });
-		endpointAnchors.push({ line: start, anchor: change.start_anchor, anchorIndex: 0, changeNumber, reference, operation: change.operation });
-		if (change.end_anchor !== change.start_anchor) {
-			endpointAnchors.push({ line: end, anchor: change.end_anchor, anchorIndex: 1, changeNumber, reference, operation: change.operation });
+		endpointAnchors.push({ line: start, anchor: change.start_anchor, anchorIndex: 0, changeNumber, reference });
+		if (!sameAnchor) {
+			endpointAnchors.push({ line: end, anchor: change.end_anchor, anchorIndex: 1, changeNumber, reference });
 		}
 	}
 
-	// [喵喵喵]: 仅合并真正重叠的范围；相邻 change 保持独立，避免首个缺口的
-	// reportedMissingLines 越过受影响 operation 的边界。(2026-07-28)
+	// [喵喵喵]: 只合并重叠范围，相邻操作各自保留首个缺口的诊断边界。
 	const rangesInFileOrder = [...sourceRanges].sort((left, right) => left.start - right.start || left.end - right.end);
 	const mergedRanges: ReadProofLineRange[] = [];
 	for (const range of rangesInFileOrder) {
@@ -156,19 +157,15 @@ export function lineRangeDescription(range: ReadProofLineRange): string {
 }
 
 function proofGapFromMissingRange(
-	missingRange: ReadProofLineRange | undefined,
+	missingRange: ReadProofLineRange,
 	sourceRanges: RequestedSourceRange[],
-): ReadProofGap | undefined {
-	if (!missingRange) return undefined;
-	// [喵喵喵]: 边界 insert 与 range 可合法共享端点；多个 change 同时覆盖首个缺行时，
-	// 选择结束最远者可一次补齐完整范围，避免先补单行再补 range。(2026-07-28)
+): ReadProofGap {
+	// [喵喵喵]: 缺口来自原始范围的并集，必有归属。边界插入与替换共享端点时选结束最远者。
 	const sourceRange = sourceRanges
 		.filter((range) => range.start <= missingRange.start && range.end >= missingRange.start)
-		.reduce<RequestedSourceRange | undefined>((selected, range) =>
-			!selected || range.end > selected.end ? range : selected, undefined);
-	if (!sourceRange) return undefined;
+		.reduce((selected, range) => range.end > selected.end ? range : selected);
 	return {
-		start: Math.max(missingRange.start, sourceRange.start),
+		start: missingRange.start,
 		end: Math.min(missingRange.end, sourceRange.end),
 		changeNumber: sourceRange.changeNumber,
 		reference: sourceRange.reference,
@@ -181,32 +178,22 @@ function proofGapFromMissingRange(
 function formatProofGapMessage(gap: ReadProofGap): string {
 	const missingRange = lineRangeDescription(gap);
 	if (gap.operation === "replace") {
-		return `${gap.reference ?? `Change ${gap.changeNumber}`} (${gap.operation} ${gap.requiredStart}-${gap.requiredEnd}) requires complete read proof for every source line in the inclusive range; missing ${missingRange}. Endpoint anchors alone are insufficient.`;
+		return `${gap.reference} (${gap.operation} ${gap.requiredStart}-${gap.requiredEnd}) requires complete read proof for every source line in the inclusive range; missing ${missingRange}. Endpoint anchors alone are insufficient.`;
 	}
-	return `${gap.reference ?? `Change ${gap.changeNumber}`} (${gap.operation} at line ${gap.requiredStart}) requires complete read proof for its anchor line; missing ${missingRange}.`;
+	return `${gap.reference} (${gap.operation} at line ${gap.requiredStart}) requires complete read proof for its anchor line; missing ${missingRange}.`;
 }
 
 function collectProofCoverage(
 	ranges: ReadProofLineRange[],
 	evidenceLines: Map<number, EvidenceLine>,
-): { coveredLines: number[]; reportedMissingLines: number[]; firstMissingRange: ReadProofLineRange | undefined } {
-	const coveredLines: number[] = [];
-
-	// [喵喵喵]: 诊断只属于首个连续缺口；后续 change 的缺行不应混入同一次
-	// failure，完整补读跨度由 affected change 的 evidence 另行计算。(2026-07-28)
-	const missingCoverage = (start: number, end: number) => {
-		const reportCount = Math.min(end - start + 1, MAX_REPORTED_MISSING_LINES);
-		return {
-			coveredLines,
-			reportedMissingLines: Array.from({ length: reportCount }, (_, offset) => start + offset),
-			firstMissingRange: { start, end },
-		};
-	};
+): { coveredLines: Map<number, EvidenceLine> } | { firstMissingRange: ReadProofLineRange } {
+	const coveredLines = new Map<number, EvidenceLine>();
 
 	for (const range of ranges) {
 		for (let line = range.start; line <= range.end; line += 1) {
-			if (evidenceLines.has(line)) {
-				coveredLines.push(line);
+			const known = evidenceLines.get(line);
+			if (known) {
+				coveredLines.set(line, known);
 				continue;
 			}
 			// [喵喵喵]: 正常路径只查询消费行；缺口时无排序寻找下个已知行，避免枚举异常大空区间。
@@ -214,17 +201,17 @@ function collectProofCoverage(
 			for (const availableLine of evidenceLines.keys()) {
 				if (availableLine > line && availableLine <= missingEnd) missingEnd = availableLine - 1;
 			}
-			return missingCoverage(line, missingEnd);
+			return { firstMissingRange: { start: line, end: missingEnd } };
 		}
 	}
-	return { coveredLines, reportedMissingLines: [], firstMissingRange: undefined };
+	return { coveredLines };
 }
 
 // [喵喵喵]: 保留首个受影响 change 的建议跨度供主诊断使用；实际自动补读采用整批 recoveryRanges。
 function unresolvedReadSpanForChange(gap: ReadProofGap, evidenceLines: Map<number, EvidenceLine>): ReadProofLineRange {
 	let lastMissingLine = gap.requiredEnd;
 	while (lastMissingLine > gap.end && evidenceLines.has(lastMissingLine)) lastMissingLine -= 1;
-	return { start: gap.start, end: Math.max(gap.end, lastMissingLine) };
+	return { start: gap.start, end: lastMissingLine };
 }
 
 // [喵喵喵]: 只在失败路径规划整批实际缺口；消费行总数已由 selectProof 的容量预检约束。
@@ -232,6 +219,7 @@ function unresolvedReadSpanForChange(gap: ReadProofGap, evidenceLines: Map<numbe
 function recoveryRangesFor(
 	requested: RequestedChangeEvidence,
 	evidenceLines: Map<number, EvidenceLine>,
+	mismatches: RequestedEndpointAnchor[],
 ): ReadProofLineRange[] {
 	const windows: ReadProofLineRange[] = [];
 	for (const range of requested.ranges) {
@@ -245,10 +233,6 @@ function recoveryRangesFor(
 		}
 		if (start !== undefined) windows.push({ start, end: range.end });
 	}
-	const mismatches = requested.endpointAnchors.filter(({ line, anchor }) => {
-		const known = evidenceLines.get(line);
-		return known && known.anchor !== anchor;
-	});
 	if (windows.length === 0 && mismatches.length === 1) {
 		const { changeNumber, line } = mismatches[0]!;
 		const range = requested.sourceRanges[changeNumber - 1]!;
@@ -308,65 +292,42 @@ function replaceRenamedAnchors(
 	};
 }
 
-type EvidenceProofFailure = Omit<ReadProofFailure, "code" | "recoveryRevision">;
-
 type EvidenceProofEvaluation =
-	| { anchors: string[]; coveredLines: number[] }
+	| { coveredLines: Map<number, EvidenceLine> }
 	| { failure: EvidenceProofFailure };
 
-function insufficientReadProof(failure: EvidenceProofFailure): ReadProofFailure {
-	return { code: "insufficient_read_proof", ...failure };
-}
-
-function consumedEvidenceLines(coveredLines: number[], evidenceLines: Map<number, EvidenceLine>): Map<number, ConsumedEvidenceLine> {
-	const consumed = new Map<number, ConsumedEvidenceLine>();
-	for (const line of coveredLines) {
-		const info = evidenceLines.get(line)!;
-		consumed.set(line, { line, anchor: info.anchor, text: info.text });
-	}
-	return consumed;
-}
-
-// 对当前证据代评估一次请求的逐行 coverage 与每个提交端点；端点不匹配时由
-// selectProof 的历史迁移分支决定重命名或拒绝。
+// [喵喵喵]: 每个提交端点只对照一次。优先报告首个缺口，补读窗口同时覆盖整批缺行和错锚点。
 function evaluateProofAgainstEvidence(
 	requested: RequestedChangeEvidence,
 	evidenceLines: Map<number, EvidenceLine>,
 ): EvidenceProofEvaluation {
 	const coverage = collectProofCoverage(requested.ranges, evidenceLines);
-	if (coverage.reportedMissingLines.length > 0) {
+	const mismatches = requested.endpointAnchors.filter(({ line, anchor }) => {
+		const known = evidenceLines.get(line);
+		return known && known.anchor !== anchor;
+	});
+	if ("firstMissingRange" in coverage) {
 		const proofGap = proofGapFromMissingRange(coverage.firstMissingRange, requested.sourceRanges);
-		const suggestedReadRange = proofGap
-			? unresolvedReadSpanForChange(proofGap, evidenceLines)
-			: coverage.firstMissingRange;
 		return {
 			failure: {
-				message: proofGap
-					? formatProofGapMessage(proofGap)
-					: `Read proof is missing ${lineRangeDescription(coverage.firstMissingRange ?? { start: coverage.reportedMissingLines[0]!, end: coverage.reportedMissingLines.at(-1)! })}.`,
-				reportedMissingLines: coverage.reportedMissingLines,
-				recoveryRanges: recoveryRangesFor(requested, evidenceLines),
-				...(suggestedReadRange ? { suggestedReadRange } : {}),
-				...(proofGap ? { proofGap } : {}),
+				message: formatProofGapMessage(proofGap),
+				recoveryRanges: recoveryRangesFor(requested, evidenceLines, mismatches),
+				suggestedReadRange: unresolvedReadSpanForChange(proofGap, evidenceLines),
+				proofGap,
 			},
 		};
 	}
-	for (const endpoint of requested.endpointAnchors) {
-		const known = evidenceLines.get(endpoint.line)!;
-		if (known.anchor !== endpoint.anchor) {
-			const field = `${endpoint.reference}.anchors[${endpoint.anchorIndex}]`;
-			return {
-				failure: {
-					message: `${field} submitted anchor for line ${endpoint.line} does not match the most recently read anchor on this branch.`,
-					anchorMismatch: { field, requested: endpoint.anchor, line: endpoint.line },
-					reportedMissingLines: [endpoint.line],
-					suggestedReadRange: { start: endpoint.line, end: endpoint.line },
-					recoveryRanges: recoveryRangesFor(requested, evidenceLines),
-				},
-			};
-		}
-	}
-	return { anchors: coverage.coveredLines.map((line) => evidenceLines.get(line)!.anchor), coveredLines: coverage.coveredLines };
+	const endpoint = mismatches[0];
+	if (!endpoint) return coverage;
+	const field = `${endpoint.reference}.anchors[${endpoint.anchorIndex}]`;
+	return {
+		failure: {
+			message: `${field} submitted anchor for line ${endpoint.line} does not match the most recently read anchor on this branch.`,
+			anchorMismatch: { field, requested: endpoint.anchor, line: endpoint.line },
+			suggestedReadRange: { start: endpoint.line, end: endpoint.line },
+			recoveryRanges: recoveryRangesFor(requested, evidenceLines, mismatches),
+		},
+	};
 }
 
 // 诊断段：失败原因与已验证的锚点更名。补读成功与未补读两条路径共用同一段诊断，
@@ -416,22 +377,18 @@ export function formatReadProofFailure(path: string, failure: ReadProofFailure):
 		lines.push("Do not keep paging or resubmit this unchanged batch. Narrow the consumed ranges to the intended changes. If separate batches are semantically safe, read and apply each separately; splitting forfeits whole-batch atomicity. Otherwise stop and ask the user to choose a larger-edit workflow.");
 		return lines.join("\n");
 	}
-	if (readProofFailureContext(failure).nextAction === "relocate_target") {
+	if (failure.code === "invalid_proof_id") {
+		lines.push(`If you lack the original complete proof_id for these anchors, call read for ${JSON.stringify(path)} and review the new anchors before submitting a new batch.`);
+		return lines.join("\n");
+	}
+	if (!("suggestedReadRange" in failure)) {
 		lines.push("Stop this batch. Locate the intended target in the current file and obtain its proof and anchors; no old-coordinate recovery will be attempted.");
 		return lines.join("\n");
 	}
-	if (!failure.suggestedReadRange && failure.reportedMissingLines.length === 0) {
-		lines.push(failure.code === "invalid_proof_id"
-			? `If you lack the original complete proof_id for these anchors, call read for ${JSON.stringify(path)} and review the new anchors before submitting a new batch.`
-			: "Correct the request anchors and range before retrying; a targeted read cannot be determined from this request.");
-		return lines.join("\n");
-	}
-	const targetLines = failure.reportedMissingLines;
-	const firstLine = failure.suggestedReadRange?.start ?? targetLines[0] ?? 1;
-	const lastLine = failure.suggestedReadRange?.end ?? targetLines[targetLines.length - 1] ?? firstLine;
+	const { start: firstLine, end: lastLine } = failure.suggestedReadRange;
 	const { offset, limit, lastLine: lastSuggestedLine } = suggestedReadWindow(firstLine, lastLine);
 	const completionTarget = failure.proofGap
-		? `all required source lines for ${failure.proofGap.reference ?? `change ${failure.proofGap.changeNumber}`} through line ${lastLine}`
+		? `all required source lines for ${failure.proofGap.reference} through line ${lastLine}`
 		: firstLine === lastLine ? "the target line" : "the complete target range";
 	const readCall = formatReadCall(path, { offset, limit });
 	const readInstruction = lastSuggestedLine < lastLine
@@ -466,9 +423,6 @@ export class ReadEvidenceStore {
 	invalidate(path: string): void { this.state.invalidate(path); }
 	getProofId(path: string): string | undefined { return this.state.get(path)?.current.proofId; }
 
-	recoveryRequirements(changes: FileChangeParams["changes"]): Array<{ start: number; end: number }> {
-		return requestedChangeEvidence(changes)?.ranges ?? [];
-	}
 	canRetainRecovery(path: string, reads: readonly HleditReadMetadata[], proofId: string, ranges: unknown): boolean {
 		const priority = priorityLines(ranges);
 		if (!priority) return false;
@@ -497,8 +451,8 @@ export class ReadEvidenceStore {
 	}
 	selectProof(path: string, changes: FileChangeParams["changes"], proofId?: string): ReadProofSelection {
 		const file = this.state.get(path);
-		const fail = (code: ReadProofFailure["code"], message: string, proofIdIssue?: ReadProofFailure["proofIdIssue"]): ReadProofSelection =>
-			({ failure: { code, message, reportedMissingLines: [], ...(proofIdIssue ? { proofIdIssue } : {}) } });
+		const fail = (code: ProofRejectionCode, message: string, proofIdIssue?: HleditErrorMetadata["proofIdIssue"]): ReadProofSelection =>
+			({ failure: { code, message, ...(proofIdIssue ? { proofIdIssue } : {}) } });
 		const proofOwner = proofId !== undefined ? this.state.owner(proofId) : path;
 		if (proofOwner !== path) {
 			// [喵喵喵]: 仅在精确查找失败后提示漏抄序号；历史 id 不受当前生成格式约束。
@@ -526,19 +480,22 @@ export class ReadEvidenceStore {
 		const evaluation = evaluateProofAgainstEvidence(requested, evidenceLines);
 		if ("failure" in evaluation) {
 			if (historical) return fail("proof_source_unavailable", "The historical proof does not completely identify this target. Relocate and read the target in the current file; old coordinates will not be used for automatic recovery.");
-			return { failure: {
-				...insufficientReadProof(evaluation.failure),
-				...(epoch ? { recoveryRevision: epoch.revision } : {}),
-				...(file?.capacityEvicted && evaluation.failure.proofGap ? {
-					code: "read_evidence_evicted" as const,
+			if (file?.capacityEvicted && evaluation.failure.proofGap) {
+				return { failure: {
+					...evaluation.failure, code: "read_evidence_evicted",
 					message: `Earlier evidence was evicted at the per-file limit. ${evaluation.failure.message}`,
-				} : {}),
+				} };
+			}
+			return { failure: {
+				...evaluation.failure, code: "insufficient_read_proof",
+				requiredRanges: requested.ranges,
+				...(epoch ? { recoveryRevision: epoch.revision } : {}),
 			} };
 		}
 		if (!file || !epoch) return fail("invalid_proof_id", "No retained proof exists for this file.");
 		if (!historical) return {
-			proof: { revision: epoch.revision, anchors: evaluation.anchors },
-			consumedLines: consumedEvidenceLines(evaluation.coveredLines, epoch.lines),
+			proof: { revision: epoch.revision, anchors: Array.from(evaluation.coveredLines.values(), (line) => line.anchor) },
+			consumedLines: evaluation.coveredLines,
 		};
 
 		// [喵喵喵]: 旧范围的每一行都必须存续且仍连续；只迁移端点会悄悄消费后来插入的新行。
@@ -552,9 +509,8 @@ export class ReadEvidenceStore {
 			}
 		}
 		const currentLines = new Map<number, EvidenceLine>();
-		for (const source of evaluation.coveredLines) {
+		for (const [source, info] of evaluation.coveredLines) {
 			const current = historical.positions.get(source)!;
-			const info = epoch.lines.get(source)!;
 			const moved = this.state.remapLine(source, current, info);
 			if (!moved) return fail("proof_source_unavailable", "The historical source anchor cannot be verified. Relocate and read the target in the current file.");
 			currentLines.set(current, moved);
@@ -562,8 +518,8 @@ export class ReadEvidenceStore {
 		const renames = new Map(requested.endpointAnchors.map((endpoint) => [endpoint.anchor, currentLines.get(historical.positions.get(endpoint.line)!)!.anchor]));
 		const resolved = replaceRenamedAnchors(changes, renames);
 		return {
-			proof: { revision: file.current.revision, anchors: [...currentLines.values()].map((line) => line.anchor) },
-			consumedLines: consumedEvidenceLines([...currentLines.keys()], currentLines),
+			proof: { revision: file.current.revision, anchors: Array.from(currentLines.values(), (line) => line.anchor) },
+			consumedLines: currentLines,
 			normalizedChanges: resolved.changes,
 			...(resolved.renamedAnchors.length ? { renamedAnchors: resolved.renamedAnchors } : {}),
 		};
@@ -588,14 +544,13 @@ export class ReadEvidenceStore {
 			else this.state.touch(path);
 			return;
 		}
-		if (!isAnchoredEditTool(toolName)) return;
+		if (toolName !== HLEDIT_APPLY_FILE_CHANGES_TOOL) return;
 		const priority = priorityLines(details.recoveryRequiredRanges);
 		for (const read of parseRecoveredReads(details)) this.state.read(path, read.revision, read.lines, details.proofId, read.actual.totalLines, priority);
 		if (details.disposition === "succeeded") {
 			if (details.contentChanged === false) { this.state.touch(path); return; }
 			const contexts = parseUpdatedAnchorSpans(details.updatedAnchorSpans);
-			// [喵喵喵]: 旧 apply 的 proof 跨 revision 复用，无法恢复独立身份；迁移时失效而不猜测。
-			if (details.evidenceVersion !== 2 || !isRawRevision(details.revision) || !contexts || typeof details.proofId !== "string") {
+			if (!isRawRevision(details.revision) || !contexts || typeof details.proofId !== "string") {
 				this.invalidate(path); return;
 			}
 			this.state.commit(path, details.revision, contexts.flatMap((context) => context.lines), parseEditDeltas(details.editDeltas), details.proofId,
@@ -631,21 +586,19 @@ export class ReadEvidenceStore {
 		for (const entry of ctx.sessionManager.getBranch()) {
 			if (entry.type !== "message") continue;
 			if (entry.message.role !== "toolResult") { flush(); continue; }
-			if (!isRecord(entry.message.details)) continue;
-			const toolName = entry.message.toolName;
-			if (!isAnchoredReadTool(toolName) && !isAnchoredEditTool(toolName)) continue;
-			const details = entry.message.details as HleditDetails;
-			if ((toolName === "read" || toolName === "edit") && details.evidenceVersion !== 2) continue;
+			const { toolName, details: value } = entry.message;
+			if (!isRecord(value) || !isAnchoredResult(toolName, value)) continue;
+			const details = value as HleditDetails;
 			const order = details.evidenceOrder;
 			if (!isRecord(order) || typeof order.timeline !== "string" || typeof order.sequence !== "number"
 				|| !Number.isSafeInteger(order.sequence) || order.sequence < 1) {
 				flush();
-				this.reduce(entry.message.toolName, details, ctx.cwd);
+				this.reduce(toolName, details, ctx.cwd);
 				continue;
 			}
 			if (timeline !== undefined && timeline !== order.timeline) flush();
 			timeline = order.timeline;
-			pending.push({ toolName: entry.message.toolName, details, sequence: order.sequence });
+			pending.push({ toolName, details, sequence: order.sequence });
 		}
 		flush();
 	}
@@ -658,7 +611,7 @@ export class ReadEvidenceStore {
 		details.evidenceVersion = 2;
 		if (!Number.isSafeInteger(++this.sequence)) { this.timeline = nextProofId(); this.sequence = 1; }
 		details.evidenceOrder = { timeline: this.timeline, sequence: this.sequence };
-		if (isAnchoredEditTool(toolName)) {
+		if (toolName === HLEDIT_APPLY_FILE_CHANGES_TOOL) {
 			if (details.disposition === "succeeded") {
 				details.baseProofId = this.getProofId(path);
 				details.proofId = details.contentChanged === false ? this.getProofId(path) : nextProofId();

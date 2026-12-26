@@ -5,7 +5,7 @@ import { applyFileChangesResult } from "./apply-result.ts";
 import { buildAnchoredChangePreview, emptyChangePreview, type VerifiedChangePreview } from "./change-preview.ts";
 import { runHledit } from "./cli.ts";
 import { withFileHeader } from "./display-path.ts";
-import { buildFileChangeRequest, changeShapeIssueResult, findChangeShapeIssue, isInsertChange } from "./file-changes.ts";
+import { buildFileChangeRequest, changeShapeIssueResult, findChangeShapeIssue } from "./file-changes.ts";
 import { formatReadProofFailure, ReadEvidenceStore, readProofFailureContext, resolveReadEvidencePath } from "./read-evidence.ts";
 import { normalizeToolPath } from "./read-args.ts";
 import { recoverMissingReadProof } from "./read-recovery.ts";
@@ -60,14 +60,10 @@ export async function runApplyTransaction(
 		if ("failure" in selection) {
 			const { failure } = selection;
 			if (failure.code === "insufficient_read_proof") {
-				const requiredRanges = evidence.recoveryRequirements(normalizedParams.changes);
-				const recovered = await recoverMissingReadProof({
-					failure, path, evidencePath, cwd, signal, run: runHledit, requiredRanges,
-					canRetain: (reads, proofId) => evidence.canRetainRecovery(evidencePath, reads, proofId, requiredRanges),
-					requiredLastLine: Math.max(...normalizedParams.changes.map((change) =>
-						lineFromAnchor(isInsertChange(change) ? change.anchor : change.end_anchor) ?? 0)),
+				return recoverMissingReadProof({
+					failure, path, evidencePath, cwd, signal, run: runHledit,
+					canRetain: (reads, proofId) => evidence.canRetainRecovery(evidencePath, reads, proofId, failure.requiredRanges),
 				});
-				if (recovered) return recovered;
 			}
 			return attachEvidencePath(rejectedToolResult(formatReadProofFailure(path, failure), {
 				code: failure.code, message: failure.message, ...readProofFailureContext(failure),

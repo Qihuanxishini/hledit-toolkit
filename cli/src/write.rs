@@ -19,7 +19,7 @@ fn known(action: &str, error: impl std::fmt::Display) -> Error {
 
 struct Prepared {
     target: PathBuf,
-    temp: Option<TempPath>,
+    temp: TempPath,
 }
 impl Prepared {
     fn prepare(path: &Path, bytes: &[u8]) -> Result<Self, Error> {
@@ -49,10 +49,7 @@ impl Prepared {
         file.sync_all()
             .map_err(|e| known("synchronize temporary file", e))?;
         platform::close(file).map_err(|e| known("close temporary file", e))?;
-        Ok(Self {
-            target,
-            temp: Some(temp),
-        })
+        Ok(Self { target, temp })
     }
     fn commit(self) -> Result<Option<String>, Error> {
         self.commit_using(platform::replace)
@@ -61,12 +58,12 @@ impl Prepared {
         self,
         replace: impl FnOnce(&Path, &Path) -> Result<Option<String>, Error>,
     ) -> Result<Option<String>, Error> {
-        let result = replace(self.temp.as_ref().unwrap(), &self.target);
+        let result = replace(&self.temp, &self.target);
         #[cfg(windows)]
         if matches!(result, Err(Error::Unknown(_))) {
             let mut transaction = self;
             // [喵喵喵]: 未知结果中的候选可能携带唯一的附加流，禁止由 RAII 清理掉恢复材料。
-            transaction.temp.as_mut().unwrap().disable_cleanup(true);
+            transaction.temp.disable_cleanup(true);
         }
         result
     }

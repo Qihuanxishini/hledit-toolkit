@@ -48,9 +48,11 @@ for (const knownLines of [9977, 9978]) {
 			operation: "replace", start_anchor: row(knownLines + 1).anchor, end_anchor: row(totalLines).anchor, lines: [],
 		}], live.getProofId(path));
 		assert.ok("failure" in selection);
+		assert.equal(selection.failure.code, "insufficient_read_proof");
+		assert.deepEqual(selection.failure.requiredRanges, requiredRanges);
 		const recovered = await recoverMissingReadProof({
 			failure: selection.failure, path, evidencePath: path, cwd, signal: undefined,
-			requiredRanges, canRetain: (reads, proofId) => live.canRetainRecovery(path, reads, proofId, requiredRanges),
+			canRetain: (reads, proofId) => live.canRetainRecovery(path, reads, proofId, requiredRanges),
 			run: async (args) => {
 				const offset = Number(args[args.indexOf("--offset") + 1]);
 				// [喵喵喵]: 两个 30 KiB 源行各占一页，精确窗口不再重读已知上下文。
@@ -104,6 +106,7 @@ for (const scenario of ["nearby", "budget", "changed-before", "changed-between"]
 		const changes = starts.map((n) => ({ operation: "replace" as const, start_anchor: row(n).anchor, end_anchor: row(n + 2).anchor, lines: [] }));
 		const selected = live.selectProof(path, changes, initial.details.proofId);
 		assert.ok("failure" in selected);
+		assert.equal(selected.failure.code, "insufficient_read_proof");
 		let calls = 0;
 		const recovered = await recoverMissingReadProof({
 			failure: selected.failure, path, evidencePath: path, cwd, signal: undefined,
@@ -115,6 +118,7 @@ for (const scenario of ["nearby", "budget", "changed-before", "changed-between"]
 			},
 		});
 		assert.ok(recovered);
+		assert.deepEqual(recovered.details.recoveryRequiredRanges, starts.map((start) => ({ start, end: start + 2 })));
 		live.updateFromToolResult(HLEDIT_APPLY_FILE_CHANGES_TOOL, recovered.details, cwd);
 		const replay = new ReadEvidenceStore();
 		replay.restoreFromBranch({ cwd, sessionManager: { getBranch: () => [
@@ -137,6 +141,7 @@ for (const scenario of ["nearby", "budget", "changed-before", "changed-between"]
 			assert.match(recovered.content[0]!.text, /Remaining read windows: line 402/);
 			const remaining = live.selectProof(path, changes, recovered.details.proofId);
 			assert.ok("failure" in remaining);
+			assert.equal(remaining.failure.code, "insufficient_read_proof");
 			assert.deepEqual(remaining.failure.recoveryRanges, [{ start: 402, end: 402 }]);
 		} else {
 			assert.equal(calls, scenario === "changed-before" ? 1 : 2);

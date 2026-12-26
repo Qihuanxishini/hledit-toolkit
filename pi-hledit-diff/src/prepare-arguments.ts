@@ -1,7 +1,9 @@
+import { Compile } from "typebox/compile";
 import { anchorTokenLine } from "./anchor.ts";
 import { isRecord } from "./result.ts";
 import {
 	CHANGE_ACTIONS,
+	HLEDIT_APPLY_FILE_CHANGES_PARAMS_SCHEMA,
 	MAX_FILE_CHANGE_COUNT,
 	MAX_REPLACEMENT_LINE_COUNT,
 	MAX_REPLACEMENT_TEXT_BYTES,
@@ -17,22 +19,21 @@ export type FileChangeInputDecoding =
 
 type FileChangeDecodeInput = Omit<FileChangeInput, "proof_id"> & { proof_id?: string };
 
-const CHANGE_FIELDS = ["action", "anchors", "lines"];
+const CHANGE_SCHEMA = HLEDIT_APPLY_FILE_CHANGES_PARAMS_SCHEMA.properties.changes.items;
+const CHANGE_FIELDS = Object.keys(CHANGE_SCHEMA.properties);
+const changeValidator = Compile(CHANGE_SCHEMA);
 const MAX_INPUT_DIAGNOSTICS = 8;
 
 // [喵喵喵]: 限额拒绝在 CLI 之前返回，需与其它拒绝路径一致地声明零写入并给出下一步。
 const LIMIT_REJECTION_TAIL = " No edit was executed; split the batch into smaller requests and retry.";
 
-function changeInputRejection(args: unknown): string | undefined {
+function requestChanges(args: unknown): unknown[] | string {
 	if (!isRecord(args)) return "The apply request must be an object.";
 
-	if (
-		Object.hasOwn(args, "replace_ranges") ||
-		Object.hasOwn(args, "delete_ranges") ||
-		Object.hasOwn(args, "insert_before") ||
-		Object.hasOwn(args, "insert_after")
-	) {
-		return "Grouped arrays (replace_ranges, delete_ranges, etc.) are no longer supported. Use a single 'changes' array with action: 'replace', 'insert_before', or 'insert_after'.";
+	const fields = HLEDIT_APPLY_FILE_CHANGES_PARAMS_SCHEMA.properties;
+	const unexpected = Object.keys(args).filter((field) => !Object.hasOwn(fields, field));
+	if (unexpected.length) {
+		return `The edit request must not carry ${unexpected.slice(0, MAX_INPUT_DIAGNOSTICS).join(" and ")}. Use only ${Object.keys(fields).join(", ")}.`;
 	}
 
 	const changes = args.changes;
@@ -42,7 +43,10 @@ function changeInputRejection(args: unknown): string | undefined {
 	if (changes.length < 1 || changes.length > MAX_FILE_CHANGE_COUNT) {
 		return `Atomic batch must contain 1-${MAX_FILE_CHANGE_COUNT} items in changes.`;
 	}
+	return changes;
+}
 
+function diagnoseChanges(changes: unknown[]): string | undefined {
 	// [喵喵喵]: 汇总独立字段错误，避免删掉额外字段后才发现锚点格式错误；只诊断，不修参。
 	const issues: string[] = [];
 	let invalidAnchor = false;
@@ -100,15 +104,16 @@ function changeInputRejection(args: unknown): string | undefined {
 
 // [喵喵喵]: prepareArguments 早于宿主类型转换；只诊断，不补值、删字段或改变编辑语义。
 export function prepareFileChangeArguments(args: unknown): FileChangeInput {
-	const rejection = changeInputRejection(args);
+	const changes = requestChanges(args);
+	const rejection = typeof changes === "string" ? changes : diagnoseChanges(changes);
 	if (rejection) throw new Error(`${rejection} No edit was executed; fix the arguments without rereading if you still have the original proof and anchors.`);
 	return args as FileChangeInput;
 }
 
 type ReplacementMeasure = { lines: string[] } | { error: string };
 export function decodeFileChangeInput(input: FileChangeDecodeInput): FileChangeInputDecoding {
-	const rejection = changeInputRejection(input);
-	if (rejection) return { error: rejection };
+	const items = requestChanges(input);
+	if (typeof items === "string") return { error: items };
 
 	let replacementBytes = 0;
 	let producedLines = 0;
@@ -132,7 +137,11 @@ export function decodeFileChangeInput(input: FileChangeDecodeInput): FileChangeI
 		return { lines };
 	};
 
-	for (const [index, item] of input.changes.entries()) {
+	for (const [index, item] of items.entries()) {
+		// [喵喵喵]: 宿主校验后 tool_call 仍可改参。解码时按 schema 拒写，只在异常输入上生成详细诊断。
+		if (!changeValidator.Check(item) || (item.action !== "replace" && (item.anchors.length !== 1 || item.lines === ""))) {
+			return { error: diagnoseChanges(items) ?? `Invalid changes[${index}]. No edit was executed.` };
+		}
 		if (item.action === "replace") {
 			const start_anchor = item.anchors[0]!;
 			const end_anchor = item.anchors[1] ?? start_anchor;

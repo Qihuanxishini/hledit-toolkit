@@ -1695,6 +1695,10 @@ test("compaction corrects only matched hash calls and preserves independent file
 			call("native", "edit", "native.txt"), call("success", "edit", "shared.txt"),
 		] },
 		{ role: "toolResult", toolCallId: "read", toolName: "read", details: { evidenceVersion: 2, disposition: "succeeded", path: "@target.txt" } },
+		{ ...result("old-edit", "old-edit.txt", "succeeded", true), toolName: "hledit_apply_file_changes" },
+		{ ...result("old-read", "old-read.txt", "succeeded"), toolName: "hledit_read_anchors" },
+		{ role: "toolResult", toolName: "read_windows", details: { disposition: "succeeded", path: "unversioned.txt" } },
+		{ role: "toolResult", toolName: "hledit_search_anchors", details: { evidenceVersion: 1, disposition: "succeeded", path: "v1.txt" } },
 		...Array.from(files.edited).filter((path) => path !== "pending.txt").map((path) =>
 			result(path, path, path === "noop.txt" ? "succeeded" : path === "unknown.txt" ? "outcome_unknown" : "rejected", path === "noop.txt" ? false : undefined)),
 		{ role: "toolResult", toolCallId: "native", toolName: "edit", details: { diff: "native" } },

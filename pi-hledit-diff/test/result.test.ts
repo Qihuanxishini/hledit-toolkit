@@ -688,7 +688,7 @@ for (const [tool, rawMessage] of [
 }
 
 test("applyFileChangesResult localizes unknown batch fields", () => {
-	const rawMessage = 'invalid batch request: json: unknown field "linez"';
+	const rawMessage = 'invalid batch request: unknown field `linez`, expected one of `op`, `pos`, `end_pos`, `after`, `lines` at line 1 column 47';
 	const result = applyFileChangesResult({
 		stdout: JSON.stringify({ ok: false, error: "invalid", message: rawMessage, failed: -1 }),
 		stderr: "",

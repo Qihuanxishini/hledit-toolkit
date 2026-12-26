@@ -2,8 +2,7 @@ import type { HleditRun } from "./cli.ts";
 import type { BatchAnchorContext, ProducedLineRange } from "./post-edit-context.ts";
 import type { WindowsReadMetadata } from "./read-windows.ts";
 
-// 三个工具共用的结果类型、结构化 details 与构造器；读取与写入各自的响应校验
-// 分别位于 read-result.ts 与 apply-result.ts。
+// [喵喵喵]: 共享结果类型与构造器；读取与写入的响应校验分别位于 read-result.ts 与 apply-result.ts。
 
 export type HleditToolKind = "read_anchors" | "search_anchors" | "apply_file_changes";
 export type HleditDisposition = "succeeded" | "rejected" | "unavailable" | "outcome_unknown";

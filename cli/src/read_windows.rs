@@ -113,14 +113,13 @@ pub fn run(path: &Path) -> Value {
         .len()
         + 1;
     let mut remaining_bytes = MAX_BYTES.saturating_sub(shell);
-    let mut remaining_lines = MAX_LINES;
     let mut source = snapshot.lines();
     let mut cursor = 0;
     let mut incomplete = false;
     for (index, segment) in segments.iter().enumerate() {
         let mut page = Page::new(remaining_bytes);
         for number in segment.start..=segment.end {
-            if page.rows.len() >= remaining_lines || page.source_truncated() {
+            if page.source_truncated() {
                 break;
             }
             let (text, _) = source
@@ -132,7 +131,6 @@ pub fn run(path: &Path) -> Value {
             }
         }
         remaining_bytes -= page.used;
-        remaining_lines -= page.rows.len();
         let truncated =
             page.rows.len() < segment.end - segment.start + 1 || page.source_truncated();
         let window = &mut result["windows"][index];

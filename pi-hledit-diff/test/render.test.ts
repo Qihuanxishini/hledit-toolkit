@@ -28,7 +28,6 @@ const theme: RenderTheme = {
 	bold: (text) => text,
 	appearance: "dark",
 	colors: coloredTheme.colors,
-	getColorMode: () => "truecolor",
 	style: (text) => text,
 	getBgAnsi: () => "",
 };
@@ -102,7 +101,6 @@ test("diff invalidation refreshes native theme colors", () => {
 		...theme,
 		get appearance() { return activeTheme.appearance; },
 		get colors() { return activeTheme.colors; },
-		getColorMode: () => activeTheme.getColorMode(),
 		style: (text, options) => activeTheme.style(text, options),
 		getBgAnsi: (name) => activeTheme.getBgAnsi(name),
 	};
@@ -905,7 +903,10 @@ for (const [operation, rawMessage] of [
 test("collapsed recovery process failures retain the unstructured diagnostic", async () => {
 	const diagnostic = "hledit timed out after 30000ms";
 	const result = await recoverMissingReadProof({
-		failure: { code: "insufficient_read_proof", message: "Missing source lines.", reportedMissingLines: [1], recoveryRanges: [{ start: 1, end: 1 }] },
+		failure: {
+			code: "insufficient_read_proof", message: "Missing source lines.",
+			suggestedReadRange: { start: 1, end: 1 }, recoveryRanges: [{ start: 1, end: 1 }], requiredRanges: [{ start: 1, end: 1 }],
+		},
 		path: "target.txt", evidencePath: "target.txt", cwd: process.cwd(), signal: undefined,
 		run: async () => ({ stdout: "", stderr: diagnostic, exitCode: 1 }),
 	});

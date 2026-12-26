@@ -47,13 +47,13 @@ pi-hledit-diff/
 
 参数由宿主和插件在本地验证，不要求额外模型/provider 配置。CLI 健康且没有其他 read/edit 覆盖时，在 `session_start` 动态注册；所有扩展加载结束后依据 `sourceInfo` 检查冲突，Hash 与 Snow 等后端必须互斥。`getAllTools()` 中缺失的工具可能被 `--tools` / `--exclude-tools` 过滤，不视为其他覆盖；只读会话仍可读取和建立 proof，不启用被过滤的 edit。激活状态由宿主管理，不在 agent turn 或分支恢复时强制启用工具。启动失败不替换原工具；接管后失败保持 fail-closed，不暗中恢复普通 edit。`/hledit-status` 重新检查后可启用宿主允许的锚点工具。`session_start`（包括切换、分叉和 reload）与 `session_tree` 恢复当前分支证据。
 
-宿主开发验证基线为 Pi 1.11.0；peer 依赖保持 `>=1.10.0`，因此保留 Pi 1.10 兼容路径（见下节路径归一化）。`read` 的模型直调建立证据；嵌套调用通过 `parentToolCallId` 识别并委托原生读取，不建立 proof，因为宿主不会持久化嵌套完整结果。其余三个工具为 `model-only`。读取 annotations 声明本地只读，edit 声明破坏性写入；权限仍由宿主及权限扩展决定。旧专用工具只识别历史结构化结果，不注册可调用别名；通用 read/edit 历史必须具有本插件 evidenceVersion 才能重放。
+宿主开发验证基线为 Pi 1.11.0；peer 依赖保持 `>=1.10.0`，因此保留 Pi 1.10 兼容路径（见下节路径归一化）。`read` 的模型直调建立证据；嵌套调用通过 `parentToolCallId` 识别并委托原生读取，不建立 proof，因为宿主不会持久化嵌套完整结果。其余三个工具为 `model-only`。读取 annotations 声明本地只读，edit 声明破坏性写入；权限仍由宿主及权限扩展决定。激活时只补齐宿主允许的锚点工具，不注册旧别名，也不按旧名称移除其他工具。
 
 公开 schema、description 和 promptGuidelines 保留操作边界、字段语义、proof 与失败恢复约束，不重复展开相同规则。静态工具字符数只作规模检查，token 收益必须按真实完整任务链计量。
 
 用户路径在 CLI 入口经 `normalizeToolPath` 处理一次：展开 `~` / `~/`（Windows 也支持 `~\`）、解析 file URL 并转换 MSYS 盘符路径；与宿主一致，含反斜杠的混合路径不做 MSYS 转换。`@` 前缀仅在 Pi 1.10（`VERSION` 以 `1.10.` 开头）剥离一个，同时把 Unicode 空白替换为普通空格，字面 `@target.txt` 写作 `@@target.txt`；Pi 1.11 起不剥离 `@`，按输入原样使用。1.11 带 `cwd` 时按宿主 `readCandidates` 顺序选取第一个存在的拼法：`variants` 依次为原样、AM/PM 前换 U+202F 窄空格、NFD 分解、弯引号、NFD 分解加弯引号；`forms` 先列原样的 `variants`，再列把 Unicode 空白替换为普通空格后的同一组 `variants`，file URL 对解码后的每段文件名逐段做同样变换再写回 URL；去重后依次试查，全部不存在则用输入原样路径。已归一化目标直接传入读取事务与补读，canonical queue 和 evidencePath 从同一目标派生，不再二次处理 `@` 前缀或 URL 解码后的 Unicode 空白。委托 Pi 原生 read 时仍传用户原始 path；图片直接与嵌套读取都从 `pi.getSettings()` 获取当前 `images.autoResize`，交由原生工具处理。
 
-read/search 不注册 `prepareArguments`。参数由宿主 `validateToolArguments` 依次执行可选 null 归一化、`Value.Convert` 和 schema 校验；整数转换可能接受数字字符串并截断小数，因此范围约束作用于转换后的值，不承诺拒绝所有原始非整数输入。插件不额外引入严格数值策略。apply 使用单一 `changes` 数组，各项统一必填 `action`、`anchors`、`lines`；普通字符串数组用长度表达单锚点或首尾区间，不依赖可选字段、Union、`anyOf`、`oneOf` 或受约束采样。`prepareFileChangeArguments` 在宿主转换前诊断项字段、锚点数组长度、元素原始字符串类型及完整 token 格式、文本类型与 `changes` 总数；最多汇总 8 条独立字段问题，存在更多问题时明确提示省略，不补值、删字段或改写操作。`changes` 缺失或为 null 必须拒绝；path/proof 与顶层额外字段仍由宿主 schema 拒绝，decoder 复用同一诊断并保留文本拆分与聚合限制。
+read/search 不注册 `prepareArguments`。参数由宿主 `validateToolArguments` 依次执行可选 null 归一化、`Value.Convert` 和 schema 校验；整数转换可能接受数字字符串并截断小数，因此范围约束作用于转换后的值，不承诺拒绝所有原始非整数输入。插件不额外引入严格数值策略。apply 使用单一 `changes` 数组，各项统一必填 `action`、`anchors`、`lines`；普通字符串数组用长度表达单锚点或首尾区间，不依赖可选字段、Union、`anyOf`、`oneOf` 或受约束采样。`prepareFileChangeArguments` 在宿主转换前拒绝顶层额外字段和缺失、非数组、数量越界的 `changes`，诊断项字段、锚点数组长度、元素原始字符串类型及完整 token 格式、文本类型；最多汇总 8 条独立字段问题，存在更多问题时明确提示省略，不补值、删字段或改写操作。path/proof 由宿主 schema 校验。`tool_call` 可在校验后改参，decoder 在拆分文本时按同一项 schema 和插入约束拒绝非法输入，仅失败时再生成详细诊断；保留整批文本与行数限制。
 
 ### 协议变更的同步清单
 
@@ -164,7 +164,7 @@ Evidence 以 resolved canonical path 为 key，文件状态包含当前证据代
 - 不同合法 `currentRevision`、`source_changed_before_commit`、`outcome_unknown` 失效旧状态；同 revision 零写入拒绝保留证据。stale 仅对完整未截断 `currentAnchors` 发布新 proof；
 - read/apply 持有 canonical queue 覆盖 CLI、校验及证据发布。同文件串行，不同文件并行；提交成功与后续证据可用性分开报告，证据无法保留不改报写入失败；
 - 实时和 branch replay 使用同一 reducer，消费 `evidenceVersion: 2`、`baseProofId`、新 `proofId` 及发布顺序 `evidenceOrder`。Pi 并行结果按请求顺序落盘，重放在同一工具批次及运行实例内按发布序排序，不跨消息或重启边界重排；
-- 只恢复当前 branch 的结构化 details；合法旧读取可恢复，无法证明身份转换的旧 apply 使状态失效，要求重读，不建立旧 id 到新代的隐式别名。补读页面仍由 `READ_PROOF_RECOVERY_CODES` 单点校验。
+- 只恢复当前 branch 中上述四个工具带 `evidenceVersion: 2` 的结构化结果。退役工具与其他版本的结果既不建立也不失效证据，不改写旧会话；没有可用 proof 时须重新读取。补读页面仍由 `READ_PROOF_RECOVERY_CODES` 单点校验。
 
 容量限制：
 
@@ -221,7 +221,7 @@ Windows 使用 `windows-sys` 处理 DACL，创建临时文件时即传入目标�
 "succeeded" | "rejected" | "unavailable" | "outcome_unknown"
 ```
 
-- `findChangeShapeIssue` 在 `selectProof` 之前拦截仅凭请求即可判定的自相矛盾：区间锚点倒置（`reversed_anchor_range`）、`lines` 行首粘贴了本次提交过或当前证据中存在的锚点 token（`anchor_token_in_lines`，在 file queue 内通过 `anchorsRequiringRead(path, [anchor])` 按需查询，不构造或复制全文件锚点集合）。这类问题重读文件无法修复，必须让模型改参数，因此不得落到 `insufficient_read_proof` 的补读指令上；正文明确声明重读无效并给出交换/删前缀的具体动作。检测即拒绝，不自动修正，不在参数预处理阶段改写编辑语义；
+- `findChangeShapeIssue` 在 `selectProof` 之前拦截仅凭请求即可判定的自相矛盾：区间锚点倒置（`reversed_anchor_range`）、`lines` 行首粘贴了本次提交过或当前证据中存在的锚点 token（`anchor_token_in_lines`，在 file queue 内通过 `hasAnchor(path, anchor)` 按需查询，不构造或复制全文件锚点集合）。这类问题重读文件无法修复，必须让模型改参数，因此不得落到 `insufficient_read_proof` 的补读指令上；正文明确声明重读无效并给出交换/删前缀的具体动作。检测即拒绝，不自动修正，不在参数预处理阶段改写编辑语义；
 - 参数诊断列出错误字段并合并相同的修正说明。空插入不得自动改为空行、删除或跳过。CLI 冲突按公开 `changes` 的零基下标报告双方操作及对应锚点，指示合并或消除重叠，不引导重读；
 - 锚点工具在 `execute()` 返回边界直接设置 Pi `isError`：插件侧 `insufficient_read_proof` 是可恢复补读结果，设为 `false`；其他非成功结果设为 `true`，包括 `source_line_truncated`、`proof_recovery_read_failed`、`proof_recovery_budget_exceeded` 和 `proof_recovery_source_changed`；原生读取回退保留宿主错误语义；
 - 读取错误码全集为 `range` / `binary` / `encoding` / `directory` / `io` / `pattern` / `broad_pattern` / `windows_budget_exceeded`，每个码都必须有本地化 message，落到兑底分支等于只把错误码丢给模型；message 本身说不清下一步动作时再补 hint（`range` / `directory` / `pattern` / `broad_pattern`）。`pattern` 转发 CLI 的 RE2 编译原文（出错位置本身就是要改的东西）并点名 RE2 不支持 lookahead/lookbehind/backreference；`broad_pattern` 指向 `read`；
@@ -255,7 +255,7 @@ wrapper 输出上限为 1 MiB，保护异常或不兼容 CLI 输出；单窗口 
 - 差异行底色从 `theme.colors.toolSuccessBg` 与 `toolDiffAdded` / `toolDiffRemoved` 混合，配对行的不同片段使用更深的红绿底色；保留语法前景与文字属性，由宿主量化为 truecolor 或 256 色。摘要使用 `↳ diff`、增删计数、hunk 数和增删比例色条；局部预览不显示完整 hunk 数。色条按比例分配红绿格，两类变更都有时各至少一格；空间不足时优先保留计数和局部预览状态；
 - 差异预览折叠态最多 24 个屏幕行，优先露出增删；展开态最多 2,000 个屏幕行。只布局展示片段预算加一行哨兵，高亮和 ANSI 着色仅处理可见行，不为隐藏尾部生成完整折行数组或统计精确隐藏行数。折行片段按起点二分定位语法区间，再顺序着色，避免重扫前缀。布局与颜色缓存在 `invalidate()` 清理；高亮缓存按“语言 + 行文本”跨组件复用，最多 4096 条且字符串逻辑预算不超过 4 MiB，任一超限均按 LRU 淘汰；预算按键、测宽保留的规范化文本与 ANSI 文本的 UTF-16 长度乘 2 计费，不代表实际堆内存上限。失效时重验哨兵，主题或语言可用性变化时清除对应语言的条目及其计费；
 - 语法高亮只处理规范化显示行不超过 8,192 UTF-16 code units 的内容；超长行保留完整纯文本与控制字符转义，但跳过同步语法着色且不进入全局内容缓存。整行宽度在读取布局首次需要时计算并缓存，diff 仅测量布局片段。配对行的强调边界按需比较公共字素前后缀，不物化整行字素数组；公共部分仍需遍历。预算不影响源码、proof 或模型正文；
-- `session_before_compact` 按 `toolCallId` 配对调用和本插件结构化结果，撤销宿主按 `read/edit` 名称对原始路径的预登记，再合并实际结果；通用 read/edit 必须有本插件 `evidenceVersion`，不能处理其他实现的结果。保留同路径的其他调用、嵌套调用、`write` 及宿主上一轮压缩记录，结果缺失时不猜测为零写入。read/search 成功或已返回源码的不完整多窗口预览 → read（预览不授予 proof）；带严格验证 `recoveredReads` 的零写入 apply → read；成功且 `contentChanged:true` → modified；成功且 `contentChanged:false` → read；`outcome_unknown` → modified；其余确认零写入结果不新增文件操作。
+- `session_before_compact` 和证据恢复共用工具名与版本判定。按 `toolCallId` 配对调用和本插件的 v2 结果，撤销宿主按 `read/edit` 名称对原始路径的预登记，再合并实际结果。保留同路径的其他调用、嵌套调用、`write` 及宿主上一轮压缩记录，结果缺失时不猜测为零写入。read/search 成功或已返回源码的不完整多窗口预览 → read（预览不授予 proof）；带严格验证 `recoveredReads` 的零写入 apply → read；成功且 `contentChanged:true` → modified；成功且 `contentChanged:false` → read；`outcome_unknown` → modified；其余确认零写入结果不新增文件操作。
 
 ## 源码结构
 
@@ -283,7 +283,7 @@ wrapper 输出上限为 1 MiB，保护异常或不兼容 CLI 输出；单窗口 
 | `src/post-edit-context.ts` | `updatedAnchorSpans` 验证与模型正文格式化。 |
 | `src/render.ts` / `src/diff-renderer.ts` | 结构化锚点与 diff TUI；`read` / `read_windows` 标题统一为 `read`，读取与搜索折叠均仅保留单行摘要，沿用宿主原生背景块及上下各一行留白。`▸ / ▾` 标识折叠状态，尊重宿主单条与全局展开操作；展开显示本页源码，行号与 hash 统一使用强调色，搜索参数放入展开详情。关键告警不随折叠隐藏，模型正文与 proof 不受展示裁剪影响。 |
 | `src/syntax-highlight.ts` | 两套 TUI 共用的语言解析与按行高亮缓存。 |
-| `src/compaction-files.ts` | 当前及历史锚点工具结构化结果的 compaction fileOps。 |
+| `src/compaction-files.ts` | 当前四个锚点工具 v2 结果的 compaction fileOps。 |
 
 ## 验证与 binary 更新
 

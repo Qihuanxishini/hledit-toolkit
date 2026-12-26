@@ -97,7 +97,9 @@ test("prepareFileChangeArguments validates changes and rejects invalid fields", 
 	};
 	const item = { action: "replace" as const, anchors: ["12#Ab1"], lines: "x" };
 	const cases: [args: unknown, message: RegExp][] = [
-		[{ ...base, replace_ranges: [{ start_anchor: "12#Ab1", end_anchor: "12#Ab1", lines: "x" }] }, /Grouped arrays.*are no longer supported/],
+		[{ ...base, replace_ranges: [{ start_anchor: "12#Ab1", end_anchor: "12#Ab1", lines: "x" }] }, /must not carry replace_ranges.*Use only path, proof_id, changes/],
+		[{ ...base, changes: [item], delete_ranges: [] }, /must not carry delete_ranges/],
+		[{ ...base, changes: [item], extras: [] }, /must not carry extras/],
 		[{ ...base, changes: [{ ...item, action: "delete" }] }, /changes\[0\]\.action must be one of 'replace', 'insert_before', 'insert_after'/],
 		[{ ...base, changes: [{ ...item, extra: "no", anchors: ["12#Ab1-13#Ab2"] }] }, /changes\[0\] \(replace\) was rejected: must not carry extra.*changes\[0\]\.anchors\[0\]: invalid anchor "12#Ab1-13#Ab2".*complete LN#HASH token.*two separate array elements/],
 		[{ ...base, changes: [{ action: "insert_before", anchor: "12#Ab1", lines: "x" }] }, /must not carry anchor/],

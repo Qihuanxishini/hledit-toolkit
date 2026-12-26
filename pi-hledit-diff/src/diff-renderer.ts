@@ -9,7 +9,7 @@ export type HleditRenderComponent = {
 	invalidate(): void;
 };
 
-export type HleditRenderTheme = Pick<Theme, "fg" | "bold" | "appearance" | "colors" | "getColorMode" | "style" | "getBgAnsi">;
+export type HleditRenderTheme = Pick<Theme, "fg" | "bold" | "appearance" | "colors" | "style" | "getBgAnsi">;
 
 type DiffLine = {
 	kind: "add" | "remove" | "context";

@@ -97,13 +97,6 @@ function parseStaleAnchors(
 		}
 		const currentAnchor =
 			anchorTokenLine(remap.current) !== undefined ? remap.current as string : undefined;
-		const existing = staleAnchors.find(
-			(candidate) => candidate.requestedAnchor === requestedAnchor && candidate.currentAnchor === currentAnchor,
-		);
-		if (existing) {
-			existing.fields.push(field);
-			continue;
-		}
 		const currentLine = currentAnchor
 			? currentAnchors?.lines.find((line) => line.anchor === currentAnchor)
 			: undefined;
@@ -176,7 +169,7 @@ function parseConflictIndexes(rawMessage: string): [number, number] | undefined 
 
 function localizeInvalidApplyMessage(rawMessage: string, failedChange: number | undefined, changes: ApplyResultContext["changes"], indexes: [number, number] | undefined): string {
 	const prefix = failedChange === undefined ? "The batch request" : fileChangeReference(failedChange - 1);
-	const unknownField = /unknown field "([^"]+)"/.exec(rawMessage);
+	const unknownField = /unknown field `([^`]+)`/.exec(rawMessage);
 	if (unknownField) return `The batch JSON contains unsupported field ${JSON.stringify(unknownField[1])}. Check the field spelling.`;
 	if (rawMessage.includes("batch request contains no edits")) return "The batch contains no changes.";
 	if (rawMessage.includes("contains NUL")) return `${prefix} contains a NUL character. Remove the actual NUL from lines; literal source-code escape sequences are allowed.`;
@@ -189,18 +182,14 @@ function localizeInvalidApplyMessage(rawMessage: string, failedChange: number | 
 	if (rawMessage.includes("insert does not accept end_pos")) return `${prefix} is an insert and requires exactly one anchor in anchors.`;
 	if (rawMessage.includes("insert requires non-empty content")) return `${prefix} is an insert and lines must contain at least one line.`;
 	if (rawMessage.includes("unknown op")) return `${prefix} uses an unsupported operation.`;
-	if (rawMessage.includes("overlaps") || rawMessage.includes("conflicts") || rawMessage.includes("already consumed range")) {
-		// [喵喵喵]: CLI 零基编号仅用于定位，模型直接看到公开 changes 下标。
-		let subject = `${prefix} conflicts with another change`;
-		if (indexes) {
-			subject = `${fileChangeReference(indexes[0]!)} and ${fileChangeReference(indexes[1]!)} conflict`;
-			const targets = indexes.map((index) => {
-				const change = changes?.[index];
-				if (!change) return undefined;
-				return isInsertChange(change) ? `${change.operation} ${change.anchor}` : `replace ${change.start_anchor} through ${change.end_anchor}`;
-			});
-			if (targets.every(Boolean)) subject += ` (${targets.join(" vs ")})`;
-		}
+	if (indexes) {
+		let subject = `${fileChangeReference(indexes[0])} and ${fileChangeReference(indexes[1])} conflict`;
+		const targets = indexes.map((index) => {
+			const change = changes?.[index];
+			if (!change) return undefined;
+			return isInsertChange(change) ? `${change.operation} ${change.anchor}` : `replace ${change.start_anchor} through ${change.end_anchor}`;
+		});
+		if (targets.every(Boolean)) subject += ` (${targets.join(" vs ")})`;
 		return `${subject}: overlapping source ranges or insertion boundaries. Merge them or make them non-overlapping; rereading cannot resolve this conflict.`;
 	}
 	return `${prefix} is invalid. Check operation, anchors, range order, and lines.`;
@@ -216,12 +205,9 @@ function localizeIOApplyMessage(rawMessage: string): string {
 		return `The target has ${hardLinks[1]} hard links. The write was rejected because preserving link identity would require a non-atomic update.`;
 	}
 	if (rawMessage.includes("non-regular file")) return "The target is not a regular file, so the write was rejected.";
-	if (rawMessage.includes("could not be read")) return "The target could not be read. Check its path, permissions, and whether it still exists.";
 	if (rawMessage.includes("resolve target")) return "The target could not be resolved; its symlink may be broken or inaccessible.";
-	if (rawMessage.includes("resolve parent")) return "The target directory could not be resolved.";
 	if (rawMessage.includes("inspect hard links")) return "The target hard-link state could not be verified, so the write was rejected.";
 	if (rawMessage.includes("create temporary sibling")) return "The temporary sibling required for an atomic write could not be created.";
-	if (rawMessage.includes("preserve permissions")) return "The original file permissions could not be copied to the temporary file.";
 	if (rawMessage.includes("write temporary file")) return "Writing the temporary file failed; the target was left unchanged.";
 	if (rawMessage.includes("synchronize temporary file")) return "Synchronizing the temporary file failed; the target was left unchanged.";
 	if (rawMessage.includes("close temporary file")) return "Closing the temporary file failed; the target was left unchanged.";
@@ -394,10 +380,8 @@ function formatApplyResult(result: Record<string, unknown>): string {
 	return lines.join("\n");
 }
 
-// 从内部 canonical changes 复算 CLI 必须返回的 editDeltas。物理输出顺序 = boundary（恒等于
-// oldStart-1）升序；同一 boundary 上 insert 的空区间 oldEnd 更小，因此 (oldStart, oldEnd)
-// 双键升序即可精确复现 CLI sortEditsForRebuild 的顺序。改动 CLI 排序或 delta 语义
-// 属于协议升级，必须两侧同步。
+// [喵喵喵]: 按 (oldStart, oldEnd) 升序复现 CLI 的物理输出顺序：同一边界先插入后替换。
+// 排序或 delta 语义变化时必须两侧同步。
 type PlannedOutput = HleditEditDelta & { reference: string; lines: string[] };
 function expectedBatchEditDeltas(changes: FileChangeParams["changes"]): PlannedOutput[] | undefined {
 	const deltas: PlannedOutput[] = [];
@@ -509,7 +493,7 @@ function extractCliSummary(parsed: Record<string, unknown> | null): Record<strin
 	}
 
 	const summary: Record<string, unknown> = {};
-	for (const key of ["firstChangedLine", "lastChangedLine", "linesAdded", "linesDeleted", "editsApplied", "checked", "contentChanged"] as const) {
+	for (const key of ["firstChangedLine", "lastChangedLine", "linesAdded", "linesDeleted", "editsApplied", "contentChanged"] as const) {
 		const value = parsed[key];
 		if (typeof value === "number" || typeof value === "boolean") {
 			summary[key] = value;

@@ -26,8 +26,9 @@ Hash 与 Snow 等其他 read/edit 覆盖后端互斥，必须只启用一套。�
 - 所有项都使用本批编辑前的快照坐标；提交顺序不要求按文件位置排列，回包 delta 按物理位置给出。`replace` 精确替换指定范围或删除；`insert_before` / `insert_after` 依附于锚点行前/后插入，不消费依附行。
 - `lines` 接受换行分隔字符串；一个末尾换行仅终止末行，无尾换行也合法。插入空行用 `"\n"`，不需要的修改项直接省略；`lines: ""` 只能配合 `replace` 删除目标范围。
 - `changes` 数组限 1–200 项、1 MiB replacement UTF-8 bytes 和 20,000 个输出行；单次提交原子 batch，任一项非法、冲突、proof 不完整或 stale 时均不写入。
-- change 编号与 `changes` 数组下标（`changes[0]`, `changes[1]` 等）1:1 严格对齐，回包与诊断信息直观清晰。
+- 模型正文中的 `changes[0]`、`changes[1]` 等与数组下标一致。读取、搜索和编辑回传锚点时，首行 `File:` 标明文件。
 - 从同一份结果完整复制 `proof_id`（包括末尾的点和序号）与锚点。跨文件凭据会被拒绝，漏抄序号可回看原结果；未知或被淘汰的 proof 要求重新获取目标证据，不猜测匹配。revision 过期返回目标附近的当前快照，完整快照附带可续编的 `proof_id`；审阅后显式提交，插件不会自动重试。
+- 不要手算编辑后的行号。目标没改过，就提交原 `LN#HASH` 和原 `proof_id`，插件会验证并迁移；新内容用新锚点和新 proof。需要在一批中混用两代目标时，先重读当前范围。
 - `insufficient_read_proof` 会在同一 canonical file queue 内自动分页执行定向只读，直到目标缺口完整覆盖或触及恢复预算。结果返回全部 `recoveredReads`、最新 evidence 和一个权威 `proof_id`，但不会自动重放修改；审阅当前源码与端点锚点后再显式重提 apply。
 - 定向补读按整批实际缺口规划，共享 1,200 行、4 页、96 KiB 正文预算；预算耗尽后保留已返回页并列出合法的剩余窗口。目标越界、被消费或旧范围不再连续时停止计划，要求重新定位；补读期间 revision 变化则丢弃本次页面并失效旧证据。截断源码不可建立 proof，补读不会自动执行编辑。
 - 找不到目标时先列出父目录或搜索实际文件名；权限不足时检查文件和父目录的读取权限。原始系统诊断保留在展开正文中。`pattern` 转发 RE2 编译原文并说明 RE2 不支持 lookahead/lookbehind/backreference（可改用 `literal:true`），`broad_pattern` 指向 `read`。
@@ -56,7 +57,7 @@ CLI 3.x capability 健康且不存在 read/edit 覆盖冲突时，插件在 `ses
 - `details.changePreview` 是提交绑定的结构化局部 diff；上限为 2,000 行 / 256 KiB UTF-8，超长单行保留首尾并标记截断。截断统计使用 CLI 验证的 `linesAdded` / `linesDeleted`，不把局部 hunk 数冒充完整统计。
 - 单窗口／搜索、多窗口、差异预览和 expanded 更新锚点分别消费 `details.read`、`details.windowsRead`、`details.changePreview`、`details.updatedAnchorSpans`；展示与证据恢复共用结构化结果。
 - 组件缓存同宽布局与语法高亮，并从当前 Pi theme 派生颜色。
-- 只读错误显示“读取失败”；编辑错误区分待复核（未写入）、未写入、未执行与结果未知。I/O 和补读失败优先展示具体原因；冲突诊断指出双方操作编号。展开后按终端宽度换行，完整显示恢复路径和操作指令。
+- 只读错误显示“读取失败”；编辑错误区分待复核（未写入）、未写入、未执行与结果未知。折叠时指出锚点不符的行号与实际补读范围、proof 用错文件、空插入或冲突项（第 1 项对应 `changes[0]`）。I/O 和补读失败优先展示具体原因。展开后按终端宽度换行，完整显示恢复路径和操作指令。
 
 ## CLI 要求
 

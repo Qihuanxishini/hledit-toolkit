@@ -4,6 +4,7 @@ import { lineFromAnchor } from "./anchor.ts";
 import { applyFileChangesResult } from "./apply-result.ts";
 import { buildAnchoredChangePreview, emptyChangePreview, type VerifiedChangePreview } from "./change-preview.ts";
 import { runHledit } from "./cli.ts";
+import { withFileHeader } from "./display-path.ts";
 import { buildFileChangeRequest, changeShapeIssueResult, findChangeShapeIssue, isInsertChange } from "./file-changes.ts";
 import { formatReadProofFailure, ReadEvidenceStore, readProofFailureContext, resolveReadEvidencePath } from "./read-evidence.ts";
 import { normalizeToolPath } from "./read-args.ts";
@@ -114,6 +115,6 @@ export async function runApplyTransaction(
 				result = { ...result, content: appendResultText({ ...result, content }, warning), details: { ...result.details, unprovenAnchors: blocked, warnings: [...warnings, warning] } };
 			}
 		}
-		return appendCurrentProofId(result, evidence.getProofId(evidencePath));
+		return withFileHeader(appendCurrentProofId(result, evidence.getProofId(evidencePath)), cwd);
 	});
 }

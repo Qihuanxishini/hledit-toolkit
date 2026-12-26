@@ -87,6 +87,50 @@ test("feedback recovery diagnostics preserve safety and give actionable next ste
 	await writeFile(join(directory, "other.txt"), "other\n");
 	const other = await read("other.txt");
 
+	await t.test("shifted targets reuse original proof; a mixed endpoint rejects the full batch until reviewed", async () => {
+		const path = "shift.txt";
+		const target = join(directory, path);
+		const rows = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+		await writeFile(target, rows.join("\n") + "\n");
+		const original = await call("read", { path: target });
+		assert.deepEqual(original.content[0]!.text.split("\n").slice(0, 2), ["File: shift.txt", `proof_id: ${original.details.proofId}`]);
+		const anchor = (n: number) => original.details.read!.lines[n - 1]!.anchor;
+		const first = await apply(path, original.details.proofId, [{ action: "insert_before", anchors: [anchor(1)], lines: "a\nb\nc\nd" }]);
+		assert.equal(first.details.disposition, "succeeded");
+		const second = await apply(path, original.details.proofId, [{ action: "insert_after", anchors: [anchor(2)], lines: "e\nf\ng" }]);
+		assert.equal(second.details.disposition, "succeeded");
+		assert.equal(second.details.resolvedAnchors?.[0]?.current, `6#${anchor(2).slice(-3)}`);
+		const before = await readFile(target, "utf8");
+		const batch = (end: string) => [
+			{ action: "replace", anchors: ["5#" + anchor(1).slice(-3)], lines: "FIRST" },
+			{ action: "replace", anchors: ["14#" + anchor(7).slice(-3), end], lines: "merged" },
+		];
+		const rejected = await apply(path, second.details.proofId, batch(`16#${anchor(10).slice(-3)}`));
+		assert.equal(rejected.details.disposition, "rejected");
+		assert.equal(rejected.details.error?.anchorMismatchLine, 16);
+		assert.match(rejected.content[0]!.text, /changes\[1\]\.anchors\[1\] mismatch: 16#/);
+		const recovered = rejected.details.recoveredReads!.flatMap((page) => page.lines);
+		assert.deepEqual(recovered.map((r) => r.line), [12, 13, 14, 15, 16, 17, 18]);
+		assert.equal(await readFile(target, "utf8"), before);
+		const retry = await apply(path, rejected.details.proofId, batch(recovered.find((r) => r.line === 16)!.anchor));
+		assert.equal(retry.details.disposition, "succeeded");
+		assert.equal(await readFile(target, "utf8"), before.replace("line 1\n", "FIRST\n").replace("line 7\nline 8\nline 9\n", "merged\n"));
+	});
+
+	await t.test("nearby mismatches still share a recovery page instead of exhausting the page budget", async () => {
+		const path = "nearby.txt";
+		const source = Array.from({ length: 60 }, (_, i) => `row ${i + 1}\n`).join("");
+		await writeFile(join(directory, path), source);
+		const initial = await read(path);
+		const changes = [10, 18, 26, 34, 42].map((line) => ({
+			action: "replace", lines: "reject", anchors: [`${line}#${initial.details.read!.lines[line - 1]!.anchor.endsWith("AAA") ? "BBB" : "AAA"}`],
+		}));
+		const result = await apply(path, initial.details.proofId, changes);
+		assert.equal(result.details.error?.nextAction, "review_and_retry");
+		assert.equal(result.details.recoveredReads?.length, 1);
+		assert.ok(result.details.recoveredReads![0]!.lines.some((row) => row.line === 42));
+		assert.equal(await readFile(join(directory, path), "utf8"), source);
+	});
 	await t.test("reused tokens accept the newly published proof and reject consumed historical targets", async () => {
 		for (const [index, text] of ["", "end", "}"].entries()) {
 			const path = `reuse-${index}.txt`;
@@ -102,6 +146,7 @@ test("feedback recovery diagnostics preserve safety and give actionable next ste
 			const deletion = [{ action: "replace", anchors: [first!.anchor], lines: "" }];
 			const wrongFile = await apply(path, other.details.proofId, deletion);
 			assert.match(wrongFile.content[0]!.text, /was issued for.*other\.txt.*not/);
+			assert.equal(wrongFile.details.error?.proofIdIssue, "wrong_file");
 			assert.doesNotMatch(wrongFile.content[0]!.text, /lost its unique identity|Correct the request anchors/);
 			const unknownProof = await apply(path, "unknown-feedback-proof", deletion);
 			assert.match(unknownProof.content[0]!.text, /proof_id unknown-feedback-proof is unknown or expired/);
@@ -160,6 +205,7 @@ test("feedback recovery diagnostics preserve safety and give actionable next ste
 		const prefix = proofId.slice(0, 16);
 		const incomplete = await apply(path, prefix, change(anchor));
 		assert.equal(incomplete.details.error?.code, "invalid_proof_id");
+		assert.equal(incomplete.details.error?.proofIdIssue, "incomplete");
 		assert.match(incomplete.content[0]!.text, /looks incomplete.*dot and sequence number.*Do not guess/);
 
 		const replay = new ReadEvidenceStore();
@@ -210,6 +256,7 @@ test("feedback recovery diagnostics preserve safety and give actionable next ste
 		await writeFile(join(directory, "search.txt"), "L1\nx\nL2\ny\n");
 		for (const offset of [1, 3, 4]) {
 			const result = await call(HLEDIT_SEARCH_ANCHORS_TOOL, { path: "search.txt", pattern: "^L", offset, context: 0 });
+			assert.equal(result.content[0]!.text.split("\n")[0], "File: search.txt");
 			assert.equal(result.details.read!.totalMatches, 2);
 			assert.equal(result.details.read!.actual.lineCount, offset === 1 ? 2 : offset === 3 ? 1 : 0);
 			assert.match(result.content[0]!.text, /2 matches in file/);
@@ -270,7 +317,9 @@ test("registered tool metadata explains the contract within its budget and names
 	const applySchema = JSON.stringify(applyTool.parameters);
 	assert.match(`${applyTool.description} ${applySchema}`, /atomically[\s\S]*complete read proof[\s\S]*Ordered array of 1-200 file changes in pre-edit coordinates/);
 	assert.match(applyGuidelines, /proof_id and anchors from the same file and evidence generation/);
-	assert.match(applyGuidelines, /Never pair old anchors with an unrelated proof/);
+	assert.match(applyGuidelines, /reuse original anchors with their original proof_id; edit verifies and remaps them/);
+	assert.match(applyGuidelines, /Reread targets to combine generations/);
+	assert.match(applySchema, /Copy each LN#HASH whole.*never recalculate line numbers/);
 	assert.match(applyGuidelines, /replace with lines: "" deletes the range/);
 	assert.match(applyGuidelines, /Use write only for new\/empty files[\s\S]*full rewrites allowed by recovery guidance/);
 	assert.match(applySchema, /full proof_id for these anchors' file and generation, including the suffix/);
@@ -457,7 +506,7 @@ test("apply tool returns inline updated anchors from bundled batch", async (t) =
 	assert.equal(applyResult.details.disposition, "succeeded");
 	assert.equal(applyResult.isError, false);
 	const resultText = applyResult.content[0]?.text ?? "";
-	assert.match(resultText, /^Applied 1 change; line delta: \+1 -1\.\n\nNew output anchors \(submitted text verified\):\n/);
+	assert.match(resultText, /^File: target\.txt\nApplied 1 change; line delta: \+1 -1\.\n\nNew output anchors \(submitted text verified\):\n/);
 	assert.doesNotMatch(resultText, /TWO/);
 	assert.notEqual(applyResult.details.proofId, readResult.details.proofId);
 	assert.equal(resultText.split("\n").at(-1), `proof_id: ${applyResult.details.proofId}`);
@@ -532,7 +581,7 @@ test("apply tool returns a complete produced span for a long-line file", async (
 	assert.equal(spans?.length, 1);
 	const updatedLine = spans?.[0]?.lines.find((line) => line.line === 5);
 	assert.ok(updatedLine);
-	assert.equal(applyResult.content[0]?.text ?? "", `Applied 1 change; line delta: +1 -1.\n\nNew output anchors (submitted text verified):\n- changes[0].anchors: ["${updatedLine.anchor}"] (1 line)\n\nproof_id: ${applyResult.details.proofId}`);
+	assert.equal(applyResult.content[0]?.text ?? "", `File: target.txt\nApplied 1 change; line delta: +1 -1.\n\nNew output anchors (submitted text verified):\n- changes[0].anchors: ["${updatedLine.anchor}"] (1 line)\n\nproof_id: ${applyResult.details.proofId}`);
 	assert.equal(spans?.[0]?.truncated, false);
 	assert.equal(spans?.[0]?.lines.length, 1);
 	assert.equal((await readFile(target, "utf8")).split(/\r?\n/)[4], "CHANGED");
@@ -574,7 +623,7 @@ test("apply tool lists only produced lines for a wide multi-change batch", async
 	assert.equal(applyResult.details.disposition, "succeeded");
 	const resultText = applyResult.content[0]?.text ?? "";
 	// 每个变更各得一个产出 span：相距很远的两处修改都返回新锚点，且不混入未变更的上下文行。
-	assert.match(resultText, /^Applied 2 changes; line delta: \+2 -2\.\n\nNew output anchors \(submitted text verified\):\n- changes\[0\]\.anchors: \["10#[A-Za-z0-9_-]{3}"\] \(1 line\)\n- changes\[1\]\.anchors: \["180#[A-Za-z0-9_-]{3}"\] \(1 line\)\n/);
+	assert.match(resultText, /^File: target\.txt\nApplied 2 changes; line delta: \+2 -2\.\n\nNew output anchors \(submitted text verified\):\n- changes\[0\]\.anchors: \["10#[A-Za-z0-9_-]{3}"\] \(1 line\)\n- changes\[1\]\.anchors: \["180#[A-Za-z0-9_-]{3}"\] \(1 line\)\n/);
 	assert.doesNotMatch(resultText, /Updated anchors are incomplete/);
 	assert.doesNotMatch(resultText, /:line \d+/);
 	assert.ok(resultText.length < 350);
@@ -755,7 +804,7 @@ test("zero-match search keeps same-revision proof and echoes the current proof_i
 	const searchResult = await searchTool.execute("search", { path: "target.txt", pattern: "missing", literal: true } as never, undefined, undefined, context);
 	assert.equal(searchResult.details.disposition, "succeeded");
 	assert.equal(searchResult.details.proofId, proofId);
-	assert.equal(searchResult.content[0]?.text.split("\n")[0], `proof_id: ${proofId}`);
+	assert.deepEqual(searchResult.content[0]?.text.split("\n").slice(0, 2), ["File: target.txt", `proof_id: ${proofId}`]);
 
 	const anchor = readResult.details.read!.lines[1]!.anchor;
 	const applyResult = await applyTool.execute(
@@ -936,8 +985,9 @@ test("apply tool rejects an anchor that does not match its read proof before sta
 	assert.equal(applyResult.isError, false);
 	assert.equal(applyResult.details.recoveredReads?.[0]?.lines.find((line) => line.line === 2)?.anchor, currentAnchor);
 	assert.equal((applyResult.details.error as Record<string, unknown> | undefined)?.recoveredReads, undefined);
-	assert.match(applyResult.content[0]?.text ?? "", new RegExp(`Anchor verification for changes\\[0\\]\\.anchors\\[0\\]:[\\s\\S]*Submitted anchor: ${staleAnchor}[\\s\\S]*Latest read anchor at the same line number: ${currentAnchor}[\\s\\S]*do not simply swap the hash`));
-	assert.match(applyResult.content[0]?.text ?? "", /batch recovery plan was read and recorded/);
+	assert.equal(applyResult.details.error?.anchorMismatchLine, 2);
+	assert.ok(applyResult.content[0]!.text.startsWith(`File: target.txt\nNOT WRITTEN — changes[0].anchors[0] mismatch: ${staleAnchor}.`));
+	assert.ok(applyResult.content[0]!.text.endsWith(`proof_id: ${applyResult.details.proofId}\nReview the source and resubmit the full batch with current anchors and this proof_id. No need to reread the recovered lines.`));
 	assert.match(applyResult.content[0]?.text ?? "", new RegExp(`${currentAnchor}:two`));
 	assert.doesNotMatch(applyResult.content[0]?.text ?? "", /Current anchor snapshot/);
 	assert.equal(await readFile(target, "utf8"), original);
@@ -969,6 +1019,8 @@ test("proof recovery stops on source-line truncation", async (t) => {
 	assert.equal(apply.details.disposition, "rejected");
 	assert.equal(apply.details.error?.code, "source_line_truncated");
 	assert.equal(apply.details.recoveredReads, undefined);
+	assert.match(apply.content[0]!.text, /^File: target\.txt\n/);
+	assert.equal(apply.details.proofId, undefined);
 	assert.match(apply.content[0]?.text ?? "", /Do not resubmit this edit call/);
 	assert.doesNotMatch(apply.content[0]?.text ?? "", /Review the displayed source.*resubmit the batch/);
 	assert.equal(await readFile(target, "utf8"), original);
@@ -1826,6 +1878,7 @@ test("read tool merges multi-window reads into one proof and rejects oversized m
 	const merged = await read([{ offset: 10, limit: 5 }, beyond, { offset: 100, limit: 3 }]);
 	assert.equal(merged.details.disposition, "succeeded");
 	const mergedText = merged.content[0]?.text ?? "";
+	assert.deepEqual(mergedText.split("\n").slice(0, 2), ["File: target.txt", `proof_id: ${merged.details.proofId}`]);
 	assert.match(mergedText, /-- windows 1: 10-14 --/);
 	assert.match(mergedText, /-- windows 3: 100-102 --/);
 	assert.match(mergedText, /window 2 starts at 2501, beyond EOF \(2500 lines\); skipped/);

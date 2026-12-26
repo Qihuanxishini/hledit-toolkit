@@ -2,6 +2,7 @@ import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 
 import { HLEDIT_READ_ANCHORS_TOOL, HLEDIT_SEARCH_ANCHORS_TOOL } from "./active-tools.ts";
 import type { HleditRun } from "./cli.ts";
+import { withFileHeader } from "./display-path.ts";
 import { ReadEvidenceStore, resolveReadEvidencePath } from "./read-evidence.ts";
 import { buildReadArgs, buildSearchArgs, DEFAULT_READ_LIMIT, formatReadWindow, MAX_READ_LIMIT, MAX_READ_WINDOWS, normalizeSearchRequest } from "./read-args.ts";
 import { readAnchorsResult } from "./read-result.ts";
@@ -52,7 +53,7 @@ export async function runResolvedReadTransaction(
 			: readWindowsResult(await run(["read-windows", "--", request.path], JSON.stringify({ windows: request.windows }), cwd, signal), request);
 		const queuedResult = { ...result, details: { ...result.details, path: request.path, evidencePath } };
 		evidence.updateFromToolResult(toolName, queuedResult.details, cwd);
-		return queuedResult;
+		return withFileHeader(queuedResult, cwd);
 	});
 }
 
@@ -74,11 +75,11 @@ export async function runSearchAnchorsTransaction(
 		const retainedProofId = queuedResult.details.disposition === "succeeded" && !queuedResult.details.proofId
 			? evidence.getProofId(evidencePath)
 			: undefined;
-		if (!retainedProofId) return queuedResult;
-		const [first, ...rest] = queuedResult.content;
-		return {
-			content: first ? [{ ...first, text: `proof_id: ${retainedProofId}\n${first.text}` }, ...rest] : queuedResult.content,
-			details: { ...queuedResult.details, proofId: retainedProofId },
-		};
+		if (retainedProofId) {
+			const first = queuedResult.content[0];
+			if (first) first.text = `proof_id: ${retainedProofId}\n${first.text}`;
+			queuedResult.details.proofId = retainedProofId;
+		}
+		return withFileHeader(queuedResult, cwd);
 	});
 }

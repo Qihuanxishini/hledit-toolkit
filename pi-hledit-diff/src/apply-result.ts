@@ -167,7 +167,14 @@ function staleReadInstruction(result: Record<string, unknown>, context: ApplyRes
 	return `Before retrying, call ${formatReadCall(context.path, { offset, limit })}${lastLine < end ? `, then continue with nextOffset through line ${end}` : ""}. Reconfirm the intended target; prior line numbers may have shifted. Do not reuse anchors from before the change.`;
 }
 
-function localizeInvalidApplyMessage(rawMessage: string, failedChange: number | undefined, changes: ApplyResultContext["changes"]): string {
+function parseConflictIndexes(rawMessage: string): [number, number] | undefined {
+	const match = /^edit (\d+) overlaps edit (\d+):/.exec(rawMessage);
+	if (!match) return undefined;
+	const indexes: [number, number] = [Number(match[1]), Number(match[2])];
+	return indexes.every(Number.isSafeInteger) ? indexes : undefined;
+}
+
+function localizeInvalidApplyMessage(rawMessage: string, failedChange: number | undefined, changes: ApplyResultContext["changes"], indexes: [number, number] | undefined): string {
 	const prefix = failedChange === undefined ? "The batch request" : fileChangeReference(failedChange - 1);
 	const unknownField = /unknown field "([^"]+)"/.exec(rawMessage);
 	if (unknownField) return `The batch JSON contains unsupported field ${JSON.stringify(unknownField[1])}. Check the field spelling.`;
@@ -184,10 +191,8 @@ function localizeInvalidApplyMessage(rawMessage: string, failedChange: number | 
 	if (rawMessage.includes("unknown op")) return `${prefix} uses an unsupported operation.`;
 	if (rawMessage.includes("overlaps") || rawMessage.includes("conflicts") || rawMessage.includes("already consumed range")) {
 		// [喵喵喵]: CLI 零基编号仅用于定位，模型直接看到公开 changes 下标。
-		const conflict = /^edit (\d+) overlaps edit (\d+):/.exec(rawMessage);
-		const indexes = conflict?.slice(1).map(Number);
 		let subject = `${prefix} conflicts with another change`;
-		if (indexes?.every(Number.isSafeInteger)) {
+		if (indexes) {
 			subject = `${fileChangeReference(indexes[0]!)} and ${fileChangeReference(indexes[1]!)} conflict`;
 			const targets = indexes.map((index) => {
 				const change = changes?.[index];
@@ -234,6 +239,7 @@ function parseApplyErrorMetadata(result: Record<string, unknown>, context: Apply
 	const currentRevision = isRawRevision(result.currentRevision) ? result.currentRevision : undefined;
 	// [喵喵喵]: stale 快照带的 totalLines 让 evidence 在该代上恢复越界预检；旧 CLI 缺字段时保持 undefined。
 	const staleTotalLines = result.error === "stale" && isIntegerAtLeast(result.totalLines, 0) ? result.totalLines : undefined;
+	const conflict = result.error === "invalid" ? parseConflictIndexes(result.message) : undefined;
 	let message: string;
 	switch (result.error) {
 		case "stale":
@@ -248,7 +254,7 @@ function parseApplyErrorMetadata(result: Record<string, unknown>, context: Apply
 			message = "The target changed before atomic commit. No content was written.";
 			break;
 		case "invalid":
-			message = localizeInvalidApplyMessage(result.message, failedChange, context.changes);
+			message = localizeInvalidApplyMessage(result.message, failedChange, context.changes, conflict);
 			break;
 		case "binary":
 			message = "The target appears to be binary and cannot be modified as text.";
@@ -269,6 +275,7 @@ function parseApplyErrorMetadata(result: Record<string, unknown>, context: Apply
 		code: result.error,
 		message,
 		rawMessage: result.message,
+		...(conflict ? { conflictingChanges: [conflict[0] + 1, conflict[1] + 1] as [number, number] } : {}),
 		...(staleAnchors ? { staleAnchors } : {}),
 		...(currentAnchors ? { currentAnchors } : {}),
 	...(staleTotalLines !== undefined ? { totalLines: staleTotalLines } : {}),

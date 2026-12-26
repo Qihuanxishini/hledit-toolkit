@@ -108,6 +108,9 @@ export type HleditErrorMetadata = {
 	requestedOffset?: number;
 	totalLines?: number;
 	changeNumber?: number;
+	anchorMismatchLine?: number;
+	proofIdIssue?: "wrong_file" | "incomplete" | "unknown";
+	conflictingChanges?: [number, number];
 	operation?: "replace" | "insert_before" | "insert_after";
 	staleAnchors?: HleditStaleAnchor[];
 	currentAnchors?: BatchAnchorContext;

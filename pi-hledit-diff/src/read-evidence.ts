@@ -63,7 +63,8 @@ export type ReadProofFailure = {
 	reportedMissingLines: number[];
 	suggestedReadRange?: ReadProofLineRange;
 	proofGap?: ReadProofGap;
-	anchorMismatch?: { field: string; requested: string; current: string };
+	anchorMismatch?: { field: string; requested: string; line: number };
+	proofIdIssue?: HleditErrorMetadata["proofIdIssue"];
 	recoveryRanges?: ReadProofLineRange[];
 	recoveryRevision?: string;
 };
@@ -227,7 +228,7 @@ function unresolvedReadSpanForChange(gap: ReadProofGap, evidenceLines: Map<numbe
 }
 
 // [喵喵喵]: 只在失败路径规划整批实际缺口；消费行总数已由 selectProof 的容量预检约束。
-// 已知但不匹配的端点保留确认上下文，普通缺行仅合并近邻窗口。
+// [喵喵喵]: 仅单个错端点缩窗；多错点沿用原合并尺度，避免拆散近邻窗口而提前耗尽页数。
 function recoveryRangesFor(
 	requested: RequestedChangeEvidence,
 	evidenceLines: Map<number, EvidenceLine>,
@@ -244,12 +245,19 @@ function recoveryRangesFor(
 		}
 		if (start !== undefined) windows.push({ start, end: range.end });
 	}
-	for (const endpoint of requested.endpointAnchors) {
-		const known = evidenceLines.get(endpoint.line);
-		if (known && known.anchor !== endpoint.anchor) {
-			const window = suggestedReadWindow(endpoint.line, endpoint.line);
-			windows.push({ start: window.offset, end: window.lastLine });
-		}
+	const mismatches = requested.endpointAnchors.filter(({ line, anchor }) => {
+		const known = evidenceLines.get(line);
+		return known && known.anchor !== anchor;
+	});
+	if (windows.length === 0 && mismatches.length === 1) {
+		const { changeNumber, line } = mismatches[0]!;
+		const range = requested.sourceRanges[changeNumber - 1]!;
+		const short = range.end - range.start + 1 <= 8;
+		return [{ start: Math.max(1, (short ? range.start : line) - 2), end: (short ? range.end : line) + 2 }];
+	}
+	for (const { line } of mismatches) {
+		const window = suggestedReadWindow(line, line);
+		windows.push({ start: window.offset, end: window.lastLine });
 	}
 	windows.sort((left, right) => left.start - right.start || left.end - right.end);
 	const merged: ReadProofLineRange[] = [];
@@ -350,7 +358,7 @@ function evaluateProofAgainstEvidence(
 			return {
 				failure: {
 					message: `${field} submitted anchor for line ${endpoint.line} does not match the most recently read anchor on this branch.`,
-					anchorMismatch: { field, requested: endpoint.anchor, current: known.anchor },
+					anchorMismatch: { field, requested: endpoint.anchor, line: endpoint.line },
 					reportedMissingLines: [endpoint.line],
 					suggestedReadRange: { start: endpoint.line, end: endpoint.line },
 					recoveryRanges: recoveryRangesFor(requested, evidenceLines),
@@ -381,15 +389,8 @@ export function formatReadProofDiagnosis(failure: ReadProofFailure): string {
 		return `The target cannot be authorized by this proof. Batch was not started and no content was written.\nReason: ${failure.message}`;
 	}
 	if (failure.anchorMismatch) {
-		const { field, requested, current } = failure.anchorMismatch;
-		return [
-			"A submitted endpoint anchor does not match the retained read proof. Batch was not started and no content was written.",
-			`Reason: ${failure.message}`,
-			`Anchor verification for ${field}:`,
-			`- Submitted anchor: ${requested}`,
-			`- Latest read anchor at the same line number: ${current}`,
-			"Reconfirm the intended target against source before choosing current anchors; do not simply swap the hash at the same line number or relocate by hash.",
-		].join("\n");
+		const { field, requested } = failure.anchorMismatch;
+		return `NOT WRITTEN — ${field} mismatch: ${requested}. Check the intended source; do not guess by line number or hash alone.`;
 	}
 	const lines = [
 		"Valid read proof does not cover every source line required by this change. Batch was not started and no content was written.",
@@ -399,11 +400,13 @@ export function formatReadProofDiagnosis(failure: ReadProofFailure): string {
 }
 
 // 失败结果 error 元数据中与 proof 缺口相关的结构化字段；直接拒绝与补读后拒绝共用。
-export function readProofFailureContext(failure: ReadProofFailure): Pick<HleditErrorMetadata, "changeNumber" | "operation" | "nextAction"> {
+export function readProofFailureContext(failure: ReadProofFailure): Pick<HleditErrorMetadata, "changeNumber" | "operation" | "nextAction" | "anchorMismatchLine" | "proofIdIssue"> {
 	return {
 		nextAction: failure.code === "evidence_capacity_exceeded" ? "reduce_batch"
 			: RELOCATE_TARGET_FAILURE_CODES.has(failure.code) ? "relocate_target" : "read_target",
 		...(failure.proofGap ? { changeNumber: failure.proofGap.changeNumber, operation: failure.proofGap.operation } : {}),
+		...(failure.anchorMismatch ? { anchorMismatchLine: failure.anchorMismatch.line } : {}),
+		...(failure.proofIdIssue ? { proofIdIssue: failure.proofIdIssue } : {}),
 	};
 }
 
@@ -494,16 +497,18 @@ export class ReadEvidenceStore {
 	}
 	selectProof(path: string, changes: FileChangeParams["changes"], proofId?: string): ReadProofSelection {
 		const file = this.state.get(path);
-		const fail = (code: ReadProofFailure["code"], message: string): ReadProofSelection => ({ failure: { code, message, reportedMissingLines: [] } });
+		const fail = (code: ReadProofFailure["code"], message: string, proofIdIssue?: ReadProofFailure["proofIdIssue"]): ReadProofSelection =>
+			({ failure: { code, message, reportedMissingLines: [], ...(proofIdIssue ? { proofIdIssue } : {}) } });
 		const proofOwner = proofId !== undefined ? this.state.owner(proofId) : path;
 		if (proofOwner !== path) {
 			// [喵喵喵]: 仅在精确查找失败后提示漏抄序号；历史 id 不受当前生成格式约束。
 			if (!proofOwner && proofId && /^[A-Za-z0-9_-]{16}\.?$/.test(proofId)) {
-				return fail("invalid_proof_id", "The proof_id looks incomplete. Copy the entire value from the same read or edit result, including the dot and sequence number. Do not guess the suffix.");
+				return fail("invalid_proof_id", "The proof_id looks incomplete. Copy the entire value from the same read or edit result, including the dot and sequence number. Do not guess the suffix.", "incomplete");
 			}
 			return fail("invalid_proof_id", proofOwner
 				? `proof_id ${proofId} was issued for ${JSON.stringify(proofOwner)}, not ${JSON.stringify(path)}. Obtain a proof for the target file.`
-				: `proof_id ${proofId} is unknown or expired on this branch. Obtain fresh target evidence; do not pair old anchors with a different proof.`);
+				: `proof_id ${proofId} is unknown or expired on this branch. Obtain fresh target evidence; do not pair old anchors with a different proof.`,
+				proofOwner ? "wrong_file" : "unknown");
 		}
 		const requested = requestedChangeEvidence(changes);
 		if (!requested?.ranges.length) return fail("invalid_anchor_range", "Verify anchor line numbers and range order; this request cannot be repaired by reading the same offsets.");

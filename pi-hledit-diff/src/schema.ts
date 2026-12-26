@@ -22,7 +22,7 @@ const CHANGE_ITEM_SCHEMA = Type.Object({
 	}),
 	anchors: Type.Array(Type.String({ pattern: ANCHOR_PATTERN }), {
 		minItems: 1, maxItems: 2,
-		description: "Copy LN#HASH exactly (e.g. 123#AbC). Inserts: [anchor]. Replace: [anchor] or inclusive [start, end] (equal allowed).",
+		description: "Copy each LN#HASH whole (e.g. 123#AbC); never recalculate line numbers. Insert: [anchor]. Replace: [anchor] or inclusive [start, end] (equal allowed).",
 	}),
 	lines: Type.String({ description: "Raw text (\\n separated). Only replace accepts \"\" to delete. For a blank line use \"\\n\". Omit unused changes; never insert \"\"." }),
 }, STRICT_OBJECT);

@@ -7,6 +7,7 @@ import { buildAnchoredChangePreview, parseChangePreview } from "../src/change-pr
 import { renderStandaloneDiff, type StructuredDiffLine } from "../src/diff-renderer.ts";
 import { renderFileChangesResult, renderHleditCall, renderReadAnchorsResult, type RenderTheme } from "../src/render.ts";
 import { applyFileChangesResult } from "../src/apply-result.ts";
+import { prepareFileChangeArguments } from "../src/prepare-arguments.ts";
 import { recoverMissingReadProof } from "../src/read-recovery.ts";
 import { readAnchorsResult } from "../src/read-result.ts";
 import type { TextResult } from "../src/result.ts";
@@ -811,6 +812,44 @@ test("renderFileChangesResult folds failures unless expanded", () => {
 	assert.ok(render(renderFileChangesResult(result, options(true), theme, {})).some((line) => line.includes("错误代码：io")));
 });
 
+test("collapsed edit diagnostics use actual recovery pages and one-based item numbers", () => {
+	const cases: Array<[TextResult["details"], string]> = [
+		[{
+			disposition: "rejected", proofId: "p", error: { code: "insufficient_read_proof", message: "mismatch", anchorMismatchLine: 16 },
+			recoveredReads: [{ actual: { firstLine: 12, lastLine: 18 } }, { actual: { firstLine: 36, lastLine: 36 } }] as TextResult["details"]["recoveredReads"],
+		}, "↳ 待复核（未写入） · 第 16 行锚点不符 · 已补读 12-18、36 行"],
+		[{ disposition: "rejected", error: { code: "invalid_proof_id", message: "wrong file", proofIdIssue: "wrong_file" } }, "× 未写入 · proof 属于另一个文件"],
+		[{ disposition: "rejected", error: { code: "invalid_proof_id", message: "missing" } }, "× 未写入 · 缺少 proof_id"],
+		[{ disposition: "rejected", error: { code: "invalid", message: "overlap", conflictingChanges: [1, 2] } }, "× 未写入 · 第 1、2 项修改范围或插入位置冲突"],
+	];
+	for (const [details, expected] of cases) {
+		const result: TextResult = { content: [{ type: "text", text: "File: target.txt\nFull diagnostic" }], details };
+		const collapsed = renderFileChangesResult(result, options(), theme, {});
+		assert.deepEqual(render(collapsed), [expected]);
+		assert.ok(visibleWidth(render(collapsed, 30)[0]!) <= 30);
+		const expanded = render(renderFileChangesResult(result, options(true), theme, {}));
+		assert.match(expanded[0]!, /Full diagnostic/);
+		assert.ok(expanded.every((line) => !line.includes("File:")));
+	}
+});
+
+test("Pi preflight errors without plugin details identify empty inserts even after other issues", () => {
+	const replace = { action: "replace", anchors: ["1#ABC"], lines: "text" };
+	for (const [anchors, lines, summary] of [
+		[["1#ABC"], "", "第 2 项为空插入"],
+		[["1#ABC", "2#DEF"], "", "第 2 项为空插入"],
+		[["1#ABC", "2#DEF"], "x", "第 2 项插入只能用一个锚点"],
+		[["ABC#ABC"], "x", "第 2 项锚点格式错误"],
+	] as const) {
+		const args = { path: "target.txt", proof_id: "p", changes: [replace, { action: "insert_after", anchors, lines }] };
+		assert.throws(() => prepareFileChangeArguments(args), (cause: Error) => {
+			const result: TextResult = { content: [{ type: "text", text: cause.message }], details: {} as TextResult["details"] };
+			assert.deepEqual(render(renderFileChangesResult(result, options(), theme, { args, isError: true })), [`× 未写入 · ${summary}`]);
+			assert.match(render(renderFileChangesResult(result, options(true), theme, { args, isError: true }))[0]!, /changes\[1\]/);
+			return true;
+		});
+	}
+});
 test("failure rendering distinguishes read errors, write outcomes and conflicting status", () => {
 	const cases: Array<[TextResult["details"], string]> = [
 		[{ disposition: "rejected", error: { code: "invalid", message: "bad request" } }, "× 未写入"],

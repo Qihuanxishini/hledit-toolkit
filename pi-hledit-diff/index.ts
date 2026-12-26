@@ -89,10 +89,10 @@ export default function piHleditDiffExtension(pi: ExtensionAPI): void {
 			description: EDIT_DESCRIPTION,
 			promptSnippet: "Edit files using read proof and line anchors",
 			promptGuidelines: [
-				"Use edit with proof_id and anchors from the same file and evidence generation. Reuse verified output anchors with the new proof; read intermediate lines only when needed. Never pair old anchors with an unrelated proof.",
+				"Use edit with proof_id and anchors from the same file and evidence generation. For unchanged targets, reuse original anchors with their original proof_id; edit verifies and remaps them. Use new proof for verified output. Reread targets to combine generations.",
 				"In edit, batch independent same-file changes. No overlapping consumed ranges, inserts inside consumed ranges or duplicate insertion boundaries. Insert preserves its anchor; moving text also requires deletion.",
 				"In edit, replace with lines: \"\" deletes the range. One trailing \\n terminates the last line. Use write only for new/empty files or intentional full rewrites allowed by recovery guidance, never to bypass proof.",
-				"After edit, never replay success. Rejected batches made no write: review recovered source before resubmitting. Recovery reads do not apply edits. On outcome_unknown, inspect the file before any further write.",
+				"After edit, never replay success. Rejection and recovery write nothing; review source before resubmitting. On outcome_unknown, inspect the file before any further write.",
 			],
 			parameters: HLEDIT_APPLY_FILE_CHANGES_PARAMS_SCHEMA,
 			prepareArguments: prepareFileChangeArguments,

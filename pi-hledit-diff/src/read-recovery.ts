@@ -64,11 +64,12 @@ export async function recoverMissingReadProof(request: ReadProofRecoveryRequest)
 		nextAction: NonNullable<HleditErrorMetadata["nextAction"]>,
 		extraDetails: Record<string, unknown> = {},
 	): TextResult => {
-		const proofIdInstruction = proofId && !instructions.some((instruction) => instruction.includes(`proof_id: ${proofId}`))
-			? [`proof_id: ${proofId}`]
-			: [];
+		const proof = proofId ? [`proof_id: ${proofId}`] : [];
+		const body = nextAction === "review_and_retry" && failure.anchorMismatch
+			? [diagnosis, ...renderedPages, ...proof, ...instructions]
+			: [diagnosis, ...proof, ...instructions, ...renderedPages];
 		const rejected = rejectedToolResult(
-			[diagnosis, ...proofIdInstruction, ...instructions, ...renderedPages].filter(Boolean).join("\n"),
+			body.filter(Boolean).join("\n"),
 			{ code, message, ...failureContext, nextAction, ...(changedRevision ? { currentRevision: changedRevision } : {}) },
 		);
 		return attachEvidencePath({
@@ -183,6 +184,8 @@ export async function recoverMissingReadProof(request: ReadProofRecoveryRequest)
 		], "reduce_batch");
 	}
 	return recoveryResult(failure.code, failure.message, [
-		`The batch recovery plan was read and recorded in ${reads.length} page(s). No need to reread those lines. Review the displayed source, confirm the intended targets, then explicitly resubmit the batch with current anchors and the proof_id above. The batch has not been executed.`,
+		failure.anchorMismatch
+			? "Review the source and resubmit the full batch with current anchors and this proof_id. No need to reread the recovered lines."
+			: `The batch recovery plan was read and recorded in ${reads.length} page(s). No need to reread those lines. Review the displayed source, confirm the intended targets, then explicitly resubmit the batch with current anchors and the proof_id above. The batch has not been executed.`,
 	], "review_and_retry");
 }

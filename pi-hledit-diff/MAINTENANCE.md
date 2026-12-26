@@ -59,6 +59,8 @@ read/search 不注册 `prepareArguments`。参数由宿主 `validateToolArgument
 
 参数与协议语义在四个位置各有表述，改任一处必须同步核对其余：`src/schema.ts`（对外 JSON Schema 与字段描述）、`src/prepare-arguments.ts`（宿主转换前的字段诊断与拒绝文案）、`cli/SPEC.md`（CLI wire、读/批协议语义）与 `cli/src/main.rs`（参数解析、退出码），以及本文件「工具协议与激活」「CLI batch 与结果契约」两节。历史高发缺口是 schema 描述与实际校验不符：只改一边会让模型看到从未生效的约束，或让文档描述一个已移除的限制。
 
+锚点事务在返回模型前统一加一行 `File: <path>`，覆盖读取、搜索（含零命中）、多窗口预览、成功编辑及返回源码的补读和 stale 快照。优先显示工作目录内的相对路径，路径中的终端控制符可视化。每次结果只标记一次，不进入 CLI、proof 或重放判断。原生委托不变。
+
 ### `read` / `read_windows`
 
 ```ts
@@ -134,8 +136,8 @@ read_windows({ path: string, windows: Array<{ offset: number; limit: number }> }
 - 编号与 `changes` 数组下标（`changes[0]`, `changes[1]` 等）1:1 严格对齐，回包紧凑摘要直接引用 `changes[i]`。各项均使用同一编辑前坐标，冲突整批拒绝。内部 canonical changes、CLI wire、proof 和 evidence 格式同步精简。
 - batch stdin request 总大小限 8 MiB；`lines` 与 `proof.anchors` 的每个元素必须是 JSON 字符串，`null` 等类型会被拒绝；
 - CLI 的每个 `lines` 元素必须是一行逻辑文本，拒绝实际 NUL 和内嵌 LF；公开工具仍用换行分隔字符串，由插件拆分成行数组。拒绝携带具体 change 与内容原因，不引导调用方无效重读；
-- 公开 schema 要求 `proof_id`，不暴露 raw revision 或 CLI `proof`。先验证 canonical path 归属，再按该 proof 的坐标代解释端点、范围和覆盖；历史目标只有在逐行存续且映射连续时才规范化为当前坐标，并注入完整 hidden proof；
-- 跨文件、未知 proof、目标越界或已消费时不启动编辑 CLI，并给出单一终止/重新定位动作。当前坐标的覆盖缺口才规划补读，合并相邻窗口并最多跨接两行已知源码；锚点不匹配保留确认上下文，诊断指出具体 `changes[i].anchors[j]`、提交 token 和同号行的已读 token，要求结合源码重新确认目标，不按同号行替换 hash 或按 hash 自动重定位。结果返回 `recoveredReads` 与最终 proof，调用方审阅后显式重提，不自动重放修改；
+- 公开 schema 要求 `proof_id`，不暴露 raw revision 或 CLI `proof`。整段复制 `LN#HASH`，不手算行号：未改目标使用原锚点和原 proof，新产出使用新锚点和新 proof；混合不同代的目标先重读到同一代。先验证 canonical path 归属，再按该 proof 的坐标代解释端点、范围和覆盖；历史目标只有在逐行存续且映射连续时才规范化为当前坐标，并注入完整 hidden proof；
+- 跨文件、未知 proof、目标越界或已消费时不启动编辑 CLI。仅当前代允许定向补读。存在缺行或多处端点不符时仍按整批缺口和原确认窗口规划，合并相邻窗口并最多跨接两行已知源码；已有完整证据、仅单个端点不符时，8 行以内的操作补读全段及前后各两行，更长的只补读错端点及前后各两行。诊断列出首个出错的 `changes[i].anchors[j]` 与提交 token，同号行当前锚点从补读源码核对，不猜测修正。返回 `recoveredReads` 与最终 proof，调用方复核后显式重提整批，不自动重放；
 - 定向补读共享硬预算（`src/read-recovery.ts`）：计划窗口累计 1,200 行（含确认上下文）、4 页、96 KiB 正文。累计行数超限时不启动子进程；页数或正文超限时保留已返回页面并列出剩余窗口，返回 `proof_recovery_budget_exceeded`。预算按整批计算，不按每个 change 重置，也不按远端窗口之间的距离计数；
 - 多页补读正文不带中间页续读指令，由最终结果统一给出下一步。正文与 `details.proofId` 使用同一个最终 proof id；调用方在队列放行前经 `updateFromToolResult` 按返回页面顺序登记。实时执行与 branch replay 使用相同的登记顺序和容量淘汰规则；
 - 补读 revision 与计划或先前页面不一致时，返回 `proof_recovery_source_changed`，丢弃此次所有补读页且不发出 proof id；错误携带 `currentRevision`，让实时状态和分支重放均失效旧 evidence，调用方必须重新确认目标。source-line truncation 返回终止性指导，read 失败通过 `recoveryReadError` 暴露；
@@ -245,6 +247,7 @@ wrapper 输出上限为 1 MiB，保护异常或不兼容 CLI 输出；单窗口 
 - preview 上限 2000 行 / 256 KiB，所有计数使用 UTF-8 bytes。超长单行保留首尾及 `textTruncated:true`；
 - TUI 从 `details.read` / `details.windowsRead`、`details.changePreview` 与 `details.updatedAnchorSpans` 渲染读取、差异和更新锚点；preview 截断或没有可渲染 change 行时使用 CLI `linesAdded` / `linesDeleted`，不显示局部推导的完整 hunk 数；
 - 只读失败显示“读取失败”；编辑失败区分待复核（未写入）、未写入、未执行与结果未知，只有已返回可用 proof 的恢复结果标为待复核。I/O 优先展示原始诊断，补读失败优先展示内层读取原因；宿主错误标记与已确认成功回包冲突时显示“状态不一致”，不推翻已确认的写入状态。展开正文保留完整路径与指令；折叠摘要仍有单行宽度限制，模型正文不受影响；
+- 折叠编辑摘要使用 `details.error` 的 `anchorMismatchLine`、`proofIdIssue` 和 `conflictingChanges`，补读范围只从 `recoveredReads` 实际页提取。TUI 项号从 1 开始，模型正文保留 `changes[0]` 零基下标。宿主拦截参数时 `details` 为空，仅识别插件自己的空插入、插入锚点数量和锚点格式诊断；
 - 模型正文在提交文本核对一致时只展示 change 编号和新锚点首尾，完整证据保存在 details；返回端点可配新 proof 续编，中间新行按需补读。不满足紧凑条件则显示有界 Updated anchors 正文。区间外存续目标由历史 proof/token 对迁移；纯删除无 anchor 块。截断或容量导致证据不完整时明确说明后续可用性，不得改报提交失败；
 - expanded updated-anchor rows 只来自 `details.updatedAnchorSpans`，不解析模型正文；
 - diff 按内容区宽度自适应：不足 120 列使用单栏，达到 120 列使用旧／新双栏；使用 `+/- 行号 │ 代码` 和紧凑摘要。长行按字素硬折行，保留原有空白，不拆开 Unicode 字素，续行保留增删标记但不重复源行号。单栏窄屏隐藏行号，极窄时只显示摘要；
@@ -275,6 +278,7 @@ wrapper 输出上限为 1 MiB，保护异常或不兼容 CLI 输出；单窗口 
 | `src/apply-result.ts` | 写入响应校验、stale 诊断与写入结果正文；校验得到的 delta/span 直接用于 details 和更新锚点正文。 |
 | `src/anchor.ts` / `src/anchor-hash.ts` | 规范锚点语法、行号提取与 hash 算法。 |
 | `src/read-args.ts` | 工具路径归一化、读取/搜索参数、补读窗口及 read 提示的统一参数格式。 |
+| `src/display-path.ts` | TUI 读取路径缩写与模型正文的单次文件标识。 |
 | `src/change-preview.ts` | 提交绑定 preview、UTF-8 cap、结构重验和 diff 文本桥。 |
 | `src/post-edit-context.ts` | `updatedAnchorSpans` 验证与模型正文格式化。 |
 | `src/render.ts` / `src/diff-renderer.ts` | 结构化锚点与 diff TUI；`read` / `read_windows` 标题统一为 `read`，读取与搜索折叠均仅保留单行摘要，沿用宿主原生背景块及上下各一行留白。`▸ / ▾` 标识折叠状态，尊重宿主单条与全局展开操作；展开显示本页源码，行号与 hash 统一使用强调色，搜索参数放入展开详情。关键告警不随折叠隐藏，模型正文与 proof 不受展示裁剪影响。 |

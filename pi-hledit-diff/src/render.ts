@@ -1,7 +1,6 @@
 import type { AgentToolResult, KeybindingHints, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, hyperlink, stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { homedir } from "node:os";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseChangePreview, type VerifiedChangePreview } from "./change-preview.ts";
 import {
@@ -10,6 +9,7 @@ import {
 	type HleditRenderComponent,
 	type HleditRenderTheme,
 } from "./diff-renderer.ts";
+import { displayReadPath } from "./display-path.ts";
 import { fileChangeLineRanges } from "./file-changes.ts";
 import { normalizeToolPath } from "./read-args.ts";
 import { skippedWindows } from "./read-windows.ts";
@@ -128,20 +128,6 @@ function readRequestRange(args: unknown): string | undefined {
 	const limit = typeof input.limit === "number" ? input.limit : undefined;
 	return offset === undefined && limit === undefined ? undefined
 		: formatLineRange(offset ?? 1, limit === undefined ? undefined : (offset ?? 1) + limit - 1);
-}
-
-function displayReadPath(path: string, cwd: string | undefined): string {
-	let display = path;
-	if (isAbsolute(path)) {
-		for (const [base, prefix] of [[cwd, ""], [homedir(), "~/"]] as const) {
-			if (!base) continue;
-			const local = relative(base, path);
-			if (local && local !== ".." && !local.startsWith(`..${sep}`) && !isAbsolute(local) && prefix.length + local.length < display.length) {
-				display = prefix + local;
-			}
-		}
-	}
-	return escapeTerminalControls(display.split(sep).join("/"));
 }
 
 function fitReadPath(path: string, width: number): string {
@@ -356,8 +342,14 @@ function readFailureSummary(result: RenderResult): string {
 	return failureSummary(result);
 }
 
+function diagnosticLines(result: RenderResult): string[] {
+	const lines = getText(result).split(/\r?\n/).filter(Boolean);
+	if (lines[0]?.startsWith("File: ")) lines.shift();
+	return lines;
+}
+
 function failureSummary(result: RenderResult): string {
-	const rawLines = getText(result).split(/\r?\n/).filter(Boolean);
+	const rawLines = diagnosticLines(result);
 	const first = rawLines[0] ?? "Tool execution failed.";
 	const { error, recoveryReadError } = result.details;
 	// [喵喵喵]: 补读失败的直接原因在内层；通用 proof 说明保留在展开正文，不遮住读取故障。
@@ -368,10 +360,41 @@ function failureSummary(result: RenderResult): string {
 	return escapeTerminalControls(structuredMessage ?? (fallbackReason ? `${first} ${fallbackReason}` : first));
 }
 
+function applyFailureSummary(result: RenderResult): string {
+	const { disposition, error, recoveredReads } = result.details;
+	if (error?.code === "proof_recovery_read_failed") return readFailureSummary(result);
+	if (disposition === "rejected" && error?.code === "insufficient_read_proof") {
+		const reason = error.anchorMismatchLine ? `第 ${error.anchorMismatchLine} 行锚点不符`
+			: error.changeNumber ? `第 ${error.changeNumber} 项缺少读取证据` : "缺少读取证据";
+		const ranges = recoveredReads?.map((page) => formatLineRange(page.actual?.firstLine, page.actual?.lastLine)).filter(Boolean);
+		return ranges?.length ? `${reason} · 已补读 ${ranges.join("、")} 行` : reason;
+	}
+	if (disposition === "rejected" && error?.code === "invalid_proof_id") {
+		if (error.proofIdIssue === "wrong_file") return "proof 属于另一个文件";
+		if (error.proofIdIssue === "incomplete") return "proof_id 缺少序号";
+		if (error.proofIdIssue === "unknown") return "proof_id 未知或已过期";
+		return "缺少 proof_id";
+	}
+	if (disposition === "rejected" && error?.conflictingChanges) {
+		return `第 ${error.conflictingChanges.join("、")} 项修改范围或插入位置冲突`;
+	}
+	// [喵喵喵]: prepareArguments 抛错时 Pi 只保留消息，details 为空；仅识别插件自己的参数诊断。
+	if (!disposition || (disposition === "rejected" && error?.code === "invalid")) {
+		const text = getText(result);
+		const empty = /(?:^|\. )changes\[(\d+)\] \(insert_(?:before|after)\) requires a non-empty lines string\./.exec(text);
+		if (empty) return `第 ${Number(empty[1]) + 1} 项为空插入`;
+		const count = /(?:^|\. )changes\[(\d+)\] \(insert_(?:before|after)\) requires exactly one anchor in anchors\./.exec(text);
+		if (count) return `第 ${Number(count[1]) + 1} 项插入只能用一个锚点`;
+		const invalid = /(?:^|\. )changes\[(\d+)\]\.anchors\[\d+\]: invalid anchor /.exec(text);
+		if (invalid) return `第 ${Number(invalid[1]) + 1} 项锚点格式错误`;
+	}
+	return failureSummary(result);
+}
+
 function renderApplyFailure(result: RenderResult, expanded: boolean, theme: RenderTheme): RenderComponent {
-	const rawLines = getText(result).split(/\r?\n/).filter(Boolean);
+	const rawLines = expanded ? diagnosticLines(result) : [];
 	const { disposition, error, recoveredReads, proofId } = result.details;
-	const summary = error?.code === "proof_recovery_read_failed" ? readFailureSummary(result) : failureSummary(result);
+	const summary = expanded ? "" : applyFailureSummary(result);
 	const reviewReady = disposition === "rejected" && proofId && (
 		(error?.code === "insufficient_read_proof" && recoveredReads?.length) ||
 		(error?.code === "stale" && error.currentAnchors && !error.currentAnchors.truncated && error.currentAnchors.lines.every((line) => !line.textTruncated))
